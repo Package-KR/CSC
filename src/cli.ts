@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { pick } from './ui/picker.ts';
 import { scan } from './sessions/inventory.ts';
 import { cliText, usage } from './i18n/cli.ts';
-import { codexHome, uuid } from './storage/files.ts';
+import { codexHome } from './storage/files.ts';
 import { cleanup, preview } from './sessions/cleanup.ts';
 import { detectLanguage, parseLanguage, setLanguage } from './i18n/locale.ts';
 import { showSessions, showPreview, confirm, terminalText } from './ui/terminal.ts';
@@ -28,8 +28,6 @@ function options(args: string[]) {
         help: { type: 'boolean', short: 'h' },
         list: { type: 'boolean' },
         all: { type: 'boolean' },
-        id: { type: 'string', multiple: true },
-        'older-than': { type: 'string' },
         'dry-run': { type: 'boolean' },
         lang: { type: 'string' },
       },
@@ -38,14 +36,7 @@ function options(args: string[]) {
     throw new Error(cliText().invalidFlags);
   }
 
-  if (values.help) return values;
-  const t = cliText();
-  const age = values['older-than'];
-  if ([values.list, values.all, values.id, age !== undefined].filter(Boolean).length > 1) {
-    throw new Error(t.conflict);
-  }
-  if (age !== undefined && !/^[1-9]\d{0,5}d$/.test(age)) throw new Error(t.invalidAge);
-  if (values.id?.some(id => !uuid.test(id))) throw new Error(t.invalidId);
+  if (values.list && values.all) throw new Error(cliText().invalidFlags);
   return values;
 }
 
@@ -71,7 +62,6 @@ async function main() {
   const values = options(process.argv.slice(2));
   const t = cliText();
   if (values.help) return console.log(usage());
-  const age = values['older-than'];
   const home = codexHome();
   const inventory = scan(home);
   const sessions = inventory.filter(s => !s.internal);
@@ -80,16 +70,9 @@ async function main() {
     showSessions(sessions);
     return console.log(t.count(sessions.length));
   }
-  if (!sessions.length && !values.id) return console.log(t.empty);
+  if (!sessions.length) return console.log(t.empty);
 
-  let ids: string[];
-  if (values.id) ids = values.id;
-  else if (age) {
-    const before = Date.now() - Number.parseInt(age) * 86400000;
-    ids = sessions.filter(s => s.updatedAt > 0 && s.updatedAt < before).map(s => s.id);
-    if (!ids.length) return console.log(t.noMatch);
-  } else if (values.all || dryRun) ids = sessions.map(s => s.id);
-  else ids = await pick(sessions);
+  const ids = values.all || dryRun ? sessions.map(s => s.id) : await pick(sessions);
   if (!ids.length) return console.log(t.canceled);
 
   const plan = preview(home, inventory, new Set(ids));

@@ -12,7 +12,6 @@ export interface SessionSummary {
   cwd: string;
   updatedAt: number;
   archived: boolean;
-  bytes: number;
 }
 
 export interface Session extends SessionSummary {
@@ -59,7 +58,7 @@ export function scan(home: string): Session[] {
     const existing = sessions.get(id);
     if (existing) return existing;
     const session: Session = {
-      id, title: '', cwd: '', updatedAt: 0, archived: false, bytes: 0, files: [],
+      id, title: '', cwd: '', updatedAt: 0, archived: false, files: [],
     };
     sessions.set(id, session);
     return session;
@@ -69,7 +68,6 @@ export function scan(home: string): Session[] {
     const session = get(id);
     session.archived ||= archived;
     session.files.push(file);
-    session.bytes += file.size;
     session.updatedAt = Math.max(session.updatedAt, file.mtimeMs);
   });
 

@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import { emitKeypressEvents } from 'node:readline';
 
 import { terminalText } from './terminal.ts';
+import { cliText } from '../i18n/cli.ts';
 import { pickerText } from '../i18n/picker.ts';
 
 import type { Key } from 'node:readline';
@@ -27,80 +28,45 @@ function fit(text: string, width: number): string {
 // 세션 수정 시각 표시
 function stamp(ms: number): string {
   const d = new Date(ms);
-  if (!Number.isFinite(d.getTime())) return '---- -- -- --:--';
+  if (!ms || !Number.isFinite(d.getTime())) return '---- -- -- --:--';
 
   // 날짜와 시간의 자릿수 맞춤
   const two = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-// 파일 크기 단위 변환
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-}
-
 // 안내 영역을 제외한 표시 행 수 계산
-const pageRows = (height: number) => Math.max(1, height - 6);
+const pageRows = (height: number) => Math.max(1, height - 4);
 
 export class Picker {
   private readonly sessions: SessionSummary[];
-  private visible: SessionSummary[];
   private readonly selected = new Set<string>();
   private cursor = 0;
-  private query = '';
-  private searching = false;
 
   // 선택 화면의 초기 목록 준비
   constructor(sessions: readonly SessionSummary[]) {
     this.sessions = sessions.map(s => ({
       ...s, title: terminalText(s.title), cwd: terminalText(s.cwd),
     }));
-    this.visible = this.sessions;
   }
 
-  // 제목과 경로, ID 검색
-  private filter(): void {
-    const term = terminalText(this.query).toLowerCase();
-    this.visible = term ? this.sessions.filter(s =>
-      [s.title, s.cwd, s.id].some(field => field.toLowerCase().includes(term))) : this.sessions;
-    this.cursor = 0;
-  }
-
-  // 키 입력에 따른 검색과 선택 상태 갱신
-  press(key: Key, height: number): string[] | undefined {
-    const { name, sequence, ctrl, meta } = key;
+  // 현재 대화 선택과 전체 선택 전환
+  press({ name, ctrl, meta }: Key, height: number): string[] | undefined {
     if (ctrl && name === 'c') return [];
-    if (name === 'escape') {
-      if (!this.searching && !this.query) return [];
-      this.query = '';
-      this.searching = false;
-      this.filter();
-      return;
-    }
-    const enter = name === 'return' || name === 'enter';
-    if (this.searching) {
-      if (enter) this.searching = false;
-      else if (name === 'backspace') this.query = this.query.slice(0, [...glyphs.segment(this.query)].at(-1)?.index ?? 0);
-      else if (ctrl && name === 'u') this.query = '';
-      else if (!ctrl && !meta && sequence && !/\p{Cc}/u.test(sequence) && this.query.length < 256) this.query += sequence;
-      this.filter();
-      return;
-    }
     if (ctrl || meta) return;
-    const current = this.visible[this.cursor];
-    if (name === 'q') return [];
-    if (sequence === '/') this.searching = true;
-    if (enter && this.selected.size) return [...this.selected];
+    if (name === 'escape' || name === 'q') return [];
+    if (name === 'return' || name === 'enter') {
+      return this.selected.size ? [...this.selected] : undefined;
+    }
+    const current = this.sessions[this.cursor];
     if (name === 'space' && current) {
       if (!this.selected.delete(current.id)) this.selected.add(current.id);
     }
     if (name === 'a') {
-      const clear = this.visible.every(s => this.selected.has(s.id));
-      for (const { id } of this.visible) {
-        if (clear) this.selected.delete(id);
-        else this.selected.add(id);
+      if (this.selected.size === this.sessions.length) {
+        this.selected.clear();
+      } else {
+        for (const { id } of this.sessions) this.selected.add(id);
       }
     }
     if (name === 'down' || name === 'j') this.cursor++;
@@ -108,8 +74,8 @@ export class Picker {
     if (name === 'pagedown') this.cursor += pageRows(height);
     if (name === 'pageup') this.cursor -= pageRows(height);
     if (name === 'home') this.cursor = 0;
-    if (name === 'end') this.cursor = this.visible.length - 1;
-    this.cursor = Math.max(0, Math.min(this.cursor, this.visible.length - 1));
+    if (name === 'end') this.cursor = this.sessions.length - 1;
+    this.cursor = Math.max(0, Math.min(this.cursor, this.sessions.length - 1));
   }
 
   // 터미널 크기에 맞는 화면 구성
@@ -117,32 +83,21 @@ export class Picker {
     const t = pickerText();
     const width = Math.max(1, columns - 1);
     const count = pageRows(height);
-    const first = Math.max(0, Math.min(this.cursor - Math.floor(count / 2), this.visible.length - count));
-    const current = this.visible[this.cursor];
-    const bytes = this.sessions.reduce((n, s) => n + (this.selected.has(s.id) ? s.bytes : 0), 0);
-    const hidden = this.selected.size - this.visible.filter(s => this.selected.has(s.id)).length;
-    const results = `${current ? this.cursor + 1 : 0}/${this.visible.length}`;
+    const first = Math.max(0, Math.min(this.cursor - Math.floor(count / 2), this.sessions.length - count));
+    const current = this.sessions[this.cursor];
     const projectWidth = Math.min(24, Math.floor(width / 4));
-    const lines = [
-      `  ${t.selected(this.selected.size)} (${size(bytes)})  |  ${t.total(this.sessions.length)}  |  Codex Session Cleanup`,
-      `  ${results}  ${hidden ? t.hidden(hidden) + '  ' : ''}${this.searching || this.query ? t.search + ' ' + terminalText(this.query) + (this.searching ? '_' : '') : ''}`,
-    ];
-    if (!current) lines.push('  ' + t.empty);
-    for (const s of this.visible.slice(first, first + count)) {
+    const counts = `${t.selected(this.selected.size)}  /  ${t.total(this.sessions.length)}`;
+    const lines = [width >= 56 ? `  Codex Session Cleanup  |  ${counts}` : `  ${counts}`];
+    for (const s of this.sessions.slice(first, first + count)) {
       const check = this.selected.has(s.id) ? '[x]' : '[ ]';
       const date = width >= 72 ? stamp(s.updatedAt) + '  ' : '';
       const project = width >= 48 ? fit(basename(s.cwd) || '-', projectWidth) + '  ' : '';
-      lines.push(`${s === current ? '>' : ' '} ${check} ${date}${project}${s.archived ? '[' + t.archived + '] ' : ''}${s.title || terminalText(s.id)}`);
+      lines.push(`${s === current ? '>' : ' '} ${check} ${date}${project}${s.archived ? '[' + t.archived + '] ' : ''}${s.title || cliText().untitled}`);
     }
-    lines.push(current ? `  ${terminalText(current.id)}  ${size(current.bytes)}  ${current.cwd}` : '');
-    if (this.searching) {
-      lines.push(`  Enter ${t.apply}   Esc ${t.reset}`, `  Ctrl+U ${t.clear}   Ctrl+C ${t.cancel}`);
-    } else if (width < 58) {
-      lines.push(`  ↑↓ Space A ${this.query ? t.matches : t.all}`, `  / ${this.query ? 'Esc ' : ''}Enter ${t.review}  Q ${t.cancel}`);
-    } else {
-      lines.push(`  ↑↓ ${t.move}   Space ${t.toggle}   A ${this.query ? t.matches : t.all}`,
-        `  / ${t.search}   Enter ${t.review}   ${this.query ? 'Esc ' + t.reset + '   ' : ''}Q ${t.cancel}`);
-    }
+    lines.push(
+      `  ↑↓ ${t.move}   Space ${t.toggle}   A ${t.all}`,
+      `  Enter ${t.review}   Q ${t.cancel}`,
+    );
     return lines.map(line => fit(line, width).trimEnd());
   }
 }

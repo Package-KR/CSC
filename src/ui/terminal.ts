@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
+import { basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
 import { cliText } from '../i18n/cli.ts';
@@ -46,12 +47,20 @@ export async function confirm(count: number, running: () => boolean): Promise<bo
 // 변경 대상과 데이터 손실 범위 안내
 export function showPreview(home: string, plan: CleanupPlan, dryRun: boolean) {
   const t = cliText();
-  console.log('\n' + (dryRun ? t.preview : t.selected) + '  ' + terminalText(home));
-  showSessions(plan.selected);
+  if (dryRun) {
+    console.log('\n' + t.preview + '  ' + terminalText(home));
+    showSessions(plan.selected);
+  } else {
+    console.log('\n' + t.selected);
+    for (const s of plan.selected) {
+      const project = s.cwd ? ' (' + terminalText(basename(s.cwd)) + ')' : '';
+      console.log('  ' + (s.archived ? t.archived + ' ' : '') + (terminalText(s.title) || t.untitled) + project);
+    }
+  }
   const size = (plan.files.reduce((n, file) => n + file.size, 0) / 1024 ** 2).toFixed(2);
   console.log('\n' + t.count(plan.selected.length) + ' / ' + t.archivedCount(plan.selected.filter(s => s.archived).length));
   console.log(t.files(plan.files.length) + ' (' + size + ' MiB)');
-  console.log(t.stores + ' — ' + ([...plan.dbs.keys(), ...plan.texts].join(', ') || t.none));
+  if (dryRun) console.log(t.stores + ' — ' + ([...plan.dbs.keys(), ...plan.texts].join(', ') || t.none));
   console.log(t.impact);
   console.log(t.preserve);
 }

@@ -95,7 +95,8 @@ function fixture(t: TestContext, withInternal = false) {
 test('help describes selection, listing and safe preview', t => {
   const result = fixture(t)('--help');
   assert.equal(result.status, 0, result.stderr);
-  for (const option of ['--list', '--id', '--all', '--dry-run', '--lang']) {
+  assert.doesNotMatch(result.stdout, /--id|--older-than|--include-internal/);
+  for (const option of ['--list', '--all', '--dry-run', '--lang']) {
     assert.ok(result.stdout.includes(option), result.stdout);
   }
 });
@@ -120,17 +121,13 @@ test('one user chat and eleven internal threads count as one chat in list and al
   }
 });
 
-test('individual preview includes only the requested session', t => {
-  const result = fixture(t)('--id', archived, '--dry-run');
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(result.stdout.includes(archived), result.stdout);
-  assert.ok(!result.stdout.includes(current), result.stdout);
-});
-
-test('unknown IDs and invalid or conflicting arguments fail closed', t => {
+test('removed selectors and conflicting arguments fail closed', t => {
   const run = fixture(t);
   for (const args of [
-    ['--id', remote, '--dry-run'],
+    ['--id', current, '--dry-run'],
+    ['--older-than', '30d'],
+    ['--include-internal'],
+    ['--list', '--all'],
     ['--id', 'bad-id', '--dry-run'],
     ['--all', '--id', current, '--dry-run'],
     ['--id'],
@@ -144,7 +141,7 @@ test('unknown IDs and invalid or conflicting arguments fail closed', t => {
 
 test('non-interactive calls cannot silently confirm deletion', t => {
   const run = fixture(t);
-  for (const args of [[], ['--all'], ['--id', current]]) {
+  for (const args of [[], ['--all']]) {
     const result = run(...args);
     assert.notEqual(result.status, 0, args.join(' '));
   }
@@ -162,12 +159,12 @@ test('language overrides translate help, previews and errors without altering ti
     const usage = run('--help', '--lang', lang);
     assert.equal(usage.status, 0, usage.stderr);
     assert.ok(usage.stdout.includes(help));
-    const preview = run('--lang=' + lang, '--id', archived, '--dry-run');
+    const preview = run('--lang=' + lang, '--all', '--dry-run');
     assert.equal(preview.status, 0, preview.stderr);
     for (const expected of [notice, archivedLabel, archived, '보관 대화']) {
       assert.ok(preview.stdout.includes(expected), preview.stdout);
     }
-    for (const args of [['--unknown'], ['--id', remote], ['--all']]) {
+    for (const args of [['--unknown'], ['--list', '--all'], ['--all']]) {
       const failure = run(...args, '--lang', lang);
       assert.equal(failure.status, 1);
       assert.ok(failure.stderr.startsWith('[' + error + '] '), failure.stderr);
