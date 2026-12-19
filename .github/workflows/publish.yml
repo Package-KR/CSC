@@ -2,17 +2,25 @@ name: Publish to npm
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+
+concurrency:
+  group: codex-session-cleanup-publish
+  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   build:
-    if: github.repository == 'Package-KR/CSC' && github.event.created && !github.event.deleted
+    if: github.repository == 'Package-KR/CSC' && !github.event.deleted && (github.ref_type == 'branch' || github.event.created)
     runs-on: macos-latest
     permissions:
       contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      tree: ${{ steps.version.outputs.tree }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,13 +28,22 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - name: Check tag against package version
+      - name: Prepare the next patch or verify a manual tag
+        id: version
+        shell: bash
         run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Expected tag v$version, got $GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            npm version patch --no-git-tag-version --ignore-scripts
+            git add -- package.json package-lock.json
+          fi
+          tag="v$(node -p "require('./package.json').version")"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Expected tag $tag, got $GITHUB_REF_NAME"
             exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts
       - name: Build and test
         run: npm test
@@ -41,8 +58,62 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
+  version:
     needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.record.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.ref == 'refs/heads/main'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Record the tested version on main and tag it atomically
+        id: record
+        shell: bash
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          TREE: ${{ needs.build.outputs.tree }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git fetch --no-tags origin refs/heads/main
+          main=$(git rev-parse FETCH_HEAD)
+          if [[ "$main" == "$GITHUB_SHA" ]]; then
+            npm version "${TAG#v}" --no-git-tag-version --ignore-scripts
+            git add -- package.json package-lock.json
+            if [[ "$(git write-tree)" != "$TREE" ]]; then
+              echo "::error::Version files differ from the tested build"
+              exit 1
+            fi
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "chore: 패키지 버전을 ${TAG#v}로 갱신"
+            git tag "$TAG"
+            git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
+          elif [[ "$(git rev-parse --verify -q "refs/tags/$TAG^{commit}")" == "$main" &&
+                  "$(git rev-parse "$main^")" == "$GITHUB_SHA" &&
+                  "$(git rev-parse "$main^{tree}")" == "$TREE" ]]; then
+            echo "Reusing the tested version $TAG on rerun"
+          else
+            echo "A newer push has superseded this commit"
+            exit 0
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: version
+    if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -56,12 +127,30 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
       - name: Publish the tested package
-        run: npm publish ./codex-session-cleanup-*.tgz --access public --ignore-scripts
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          version=${TAG#v}
+          package="./codex-session-cleanup-$version.tgz"
+          test -f "$package"
+          metadata="$RUNNER_TEMP/npm-version.json"
+          status=$(curl -sS --retry 3 --max-time 20 -o "$metadata" -w '%{http_code}' \
+            "https://registry.npmjs.org/codex-session-cleanup/$version")
+          case "$status" in
+            404) npm publish "$package" --access public --ignore-scripts ;;
+            200)
+              integrity="sha512-$(openssl dgst -sha512 -binary "$package" | openssl base64 -A)"
+              jq -e --arg hash "$integrity" '.dist.integrity == $hash' "$metadata"
+              echo "$TAG is already published with the same contents"
+              ;;
+            *) echo "::error::npm registry returned HTTP $status"; exit 1 ;;
+          esac
 
   release:
-    needs: publish
+    needs: [version, publish]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ github.ref_name }}
+      tag: ${{ needs.version.outputs.tag }}
