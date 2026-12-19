@@ -57,3 +57,11 @@ jobs:
           package-manager-cache: false
       - name: Publish the tested package
         run: npm publish ./codex-session-cleanup-*.tgz --access public --ignore-scripts
+
+  release:
+    needs: publish
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ github.ref_name }}

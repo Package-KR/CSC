@@ -1,0 +1,73 @@
+name: GitHub Release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'npm에 이미 배포한 태그 (예: v0.1.3)'
+        type: string
+        required: true
+      summary:
+        description: '변경 요약 (비워 두면 커밋에서 생성)'
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'Package-KR/CSC'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Wait for the published npm version
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          version=${TAG#v}
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 10 --retry-max-time 300 --max-time 15 \
+            "https://registry.npmjs.org/codex-session-cleanup/$version" |
+            jq -e --arg version "$version" '.name == "codex-session-cleanup" and .version == $version'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create release with commit and pull request notes
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          SUMMARY: ${{ inputs.summary }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+            exit 0
+          fi
+
+          version=${TAG#v}
+          latest=$(curl -fsS --max-time 15 https://registry.npmjs.org/codex-session-cleanup/latest |
+            jq -r --arg version "$version" '.version == $version')
+          if [[ -z "$SUMMARY" ]]; then
+            previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^ 2>/dev/null || true)
+            SUMMARY=$(git log --first-parent --no-merges --format='- %s (%h)' "${previous:+$previous..}HEAD")
+          fi
+          {
+            echo "[npm 패키지](https://www.npmjs.com/package/codex-session-cleanup/v/$version)"
+            echo
+            echo "\`npx codex-session-cleanup@$version\`"
+            if [[ -n "$SUMMARY" ]]; then
+              printf '\n## 변경사항\n\n%s\n' "$SUMMARY"
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+
+          gh release create "$TAG" --verify-tag --title "$TAG" --latest="$latest" \
+            --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
