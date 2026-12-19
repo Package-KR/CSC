@@ -147,6 +147,42 @@ test('all includes archived and stale local app entries but preserves other file
   assert.equal(readFileSync(file('history.jsonl'), 'utf8'), '');
 });
 
+test('only user chats can be selected, even when names and storage sources overlap', async t => {
+  const { home, trash, file, init } = fixture(t);
+  init(state, `
+    ALTER TABLE threads ADD COLUMN thread_source TEXT;
+    ALTER TABLE threads ADD COLUMN source TEXT;
+    UPDATE threads SET thread_source='user' WHERE id='${one}';
+    UPDATE threads SET thread_source='subagent' WHERE id='${two}';
+    INSERT INTO threads (id,source) VALUES ('${stale}','{"subagent":{"other":"guardian_review"}}');
+  `);
+  init(catalog, `UPDATE local_thread_catalog SET display_title='Guardian review' WHERE thread_id='${one}'`);
+  const sessions = scan(home);
+  const ids = sessions.filter(s => !s.internal).map(s => s.id);
+  assert.deepEqual(ids, [one]);
+  assert.throws(() => preview(home, sessions, new Set([two])), /찾을 수 없습니다/);
+  const plan = preview(home, sessions, new Set(ids));
+  assert.equal(plan.selected[0].title, 'Guardian review');
+  const result = await cleanup(home, trash, plan.selected, idle);
+  assert.equal(result.sessions, 1);
+  assert.equal(result.files, 1);
+  assert.equal(existsSync(file(first)), false);
+  assert.equal(readFileSync(file(second), 'utf8'), 'archive');
+  assert.deepEqual(query(home, state, 'SELECT id FROM threads ORDER BY id'), [[two], [stale]]);
+  assert.deepEqual(query(home, catalog, "SELECT thread_id FROM local_thread_catalog WHERE host_id='local' ORDER BY thread_id"), [[two], [stale]]);
+  assert.deepEqual(scan(home).filter(s => !s.internal), []);
+});
+
+test('rejects a session reclassified as internal after confirmation', async t => {
+  const { home, trash, file, init } = fixture(t);
+  const plan = preview(home, scan(home), new Set([one]));
+  init(state, `ALTER TABLE threads ADD COLUMN thread_source TEXT;
+    UPDATE threads SET thread_source='guardian_review' WHERE id='${one}'`);
+  await assert.rejects(cleanup(home, trash, plan.selected, idle), /찾을 수 없습니다/);
+  assert.equal(existsSync(file(first)), true);
+  assert.deepEqual(readdirSync(trash), []);
+});
+
 test('rolls back files, settings and transactions on an interrupted cleanup before commit', async t => {
   const { home, trash, file } = fixture(t);
   const before = scan(home);

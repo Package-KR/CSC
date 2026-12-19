@@ -80,7 +80,7 @@ export function readThreads(
     const fields = app
       ? ['thread_id', 'display_title', 'source_updated_at', 'cwd']
       : ['id', 'rollout_path', 'title', 'name', 'cwd', 'archived', 'updated_at', 'updated_at_ms',
-        'thread_source', 'agent_nickname'];
+        'thread_source', 'source', 'agent_nickname'];
     const where = app ? " WHERE host_id='local'" : '';
     const projection = fields.filter(column => cols.includes(column)).join(',');
     const rows = db.prepare('SELECT ' + projection + ' FROM ' + table + where);

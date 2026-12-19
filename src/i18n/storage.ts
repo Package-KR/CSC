@@ -143,13 +143,6 @@ const messages = {
     zh: '不支持此 threads 表结构。',
     'zh-Hant': '不支援此 threads 資料表結構。',
   },
-  subagent: {
-    ko: '하위 에이전트',
-    en: 'Subagent',
-    ja: 'サブエージェント',
-    zh: '子智能体',
-    'zh-Hant': '子代理程式',
-  },
   catalogLocal: {
     ko: '앱 목록에서 로컬 대화를 구분할 수 없습니다.',
     en: 'Cannot identify local chats in the app list.',

@@ -17,7 +17,7 @@ const archived = '01991234-5678-7012-8456-123456789def';
 const remote = '01991234-5678-7012-8456-123456789123';
 
 // 실제 사용자 데이터와 격리된 테스트 환경 구성
-function fixture(t: TestContext) {
+function fixture(t: TestContext, withInternal = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'codex cli test-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, '.codex');
@@ -35,7 +35,7 @@ function fixture(t: TestContext) {
     )`);
     const addThread = state.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)');
     const addEntry = catalog.prepare('INSERT INTO local_thread_catalog VALUES (?, ?, ?, ?, ?)');
-    for (const id of [current, archived]) {
+    for (const id of withInternal ? [current] : [current, archived]) {
       const archivedSession = id === archived;
       const title = archivedSession ? '보관 대화' : '새 대화';
       const dir = join(home, archivedSession ? 'archived_sessions' : 'sessions/2026/09/10');
@@ -49,6 +49,18 @@ function fixture(t: TestContext) {
       addEntry.run('local', id, title, root, 1789043696);
     }
     addEntry.run('chatgpt', remote, '원격 전용 테스트 대화', root, 1789043696);
+    if (withInternal) {
+      state.exec("ALTER TABLE threads ADD COLUMN thread_source TEXT DEFAULT 'user'");
+      const addInternal = state.prepare('INSERT INTO threads (id, thread_source, title, rollout_path) VALUES (?,?,?,?)');
+      for (let i = 0; i < 11; i++) {
+        const id = '01991234-5678-7012-8456-' + String(i).padStart(12, '0');
+        const title = i < 3 ? 'Fermat' : 'Guardian review';
+        const path = join(home, 'sessions', 'rollout-test-' + id + '.jsonl');
+        writeFileSync(path, '{}');
+        addInternal.run(id, i < 3 ? 'subagent' : 'guardian_review', title, path);
+        if (i === 0) addEntry.run('local', id, title, root, 1789043696);
+      }
+    }
   } finally {
     state.close();
     catalog.close();
@@ -94,6 +106,17 @@ test('list and all-session preview include active and archived local sessions', 
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(current), result.stdout);
     assert.ok(result.stdout.includes(archived), result.stdout);
+  }
+});
+
+test('one user chat and eleven internal threads count as one chat in list and all', t => {
+  const run = fixture(t, true);
+  for (const args of [['--list'], ['--all', '--dry-run']]) {
+    const result = run('--lang', 'ko', ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /로컬 세션 1개/);
+    assert.ok(result.stdout.includes(current));
+    assert.doesNotMatch(result.stdout, /Guardian review|Fermat|01991234-5678-7012-8456-000/);
   }
 });
 

@@ -73,7 +73,8 @@ async function main() {
   if (values.help) return console.log(usage());
   const age = values['older-than'];
   const home = codexHome();
-  const sessions = scan(home);
+  const inventory = scan(home);
+  const sessions = inventory.filter(s => !s.internal);
   const dryRun = values['dry-run'] ?? false;
   if (values.list) {
     showSessions(sessions);
@@ -91,7 +92,7 @@ async function main() {
   else ids = await pick(sessions);
   if (!ids.length) return console.log(t.canceled);
 
-  const plan = preview(home, sessions, new Set(ids));
+  const plan = preview(home, inventory, new Set(ids));
   showPreview(home, plan, dryRun);
   if (dryRun) return console.log(t.dryDone);
   if (!await confirm(plan.selected.length, running)) return console.log(t.canceled);

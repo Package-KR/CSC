@@ -18,6 +18,7 @@ export interface SessionSummary {
 export interface Session extends SessionSummary {
   files: Rollout[];
   storedPath?: string;
+  internal?: boolean;
 }
 
 // 날짜 문자열과 초 단위 시각을 밀리초로 변환
@@ -31,6 +32,20 @@ function timestamp(value: unknown): number {
 function label(...values: unknown[]): string {
   for (const v of values) if (typeof v === 'string' && v.trim()) return v.slice(0, 512);
   return '';
+}
+
+// Codex 내부 작업과 사용자 대화를 구분하는 저장소 메타데이터
+function isInternal(row: Record<string, unknown>): boolean {
+  if (row.thread_source === 'user') return false;
+  if (row.thread_source === 'subagent' || row.thread_source === 'guardian_review') return true;
+  if (row.source === 'subagent' || row.source === 'guardian_review') return true;
+  if (typeof row.source !== 'string' || !row.source.trimStart().startsWith('{')) return false;
+  try {
+    const source = JSON.parse(row.source);
+    return Object.hasOwn(source, 'subagent') || Object.hasOwn(source, 'guardian_review');
+  } catch {
+    return false;
+  }
 }
 
 // 로컬 파일과 색인, 앱 목록을 세션 ID로 통합
@@ -71,8 +86,8 @@ export function scan(home: string): Session[] {
   if (available.includes(state)) {
     readThreads(home, state, row => {
       const s = get(row.id);
-      s.title = label(row.name, s.title, row.title, row.agent_nickname,
-        row.thread_source === 'subagent' ? storageText('subagent') : '');
+      s.internal = isInternal(row);
+      s.title = label(row.name, s.title, row.title, row.agent_nickname);
       s.cwd = label(row.cwd);
       s.updatedAt = Math.max(s.updatedAt, timestamp(row.updated_at_ms ?? row.updated_at));
       s.archived = Boolean(row.archived ?? s.archived);
@@ -97,7 +112,7 @@ export function scan(home: string): Session[] {
 
 // 선택한 세션의 존재 여부와 저장 경로 검증
 export function selectedSessions(sessions: Session[], ids: ReadonlySet<string>) {
-  const chosen = sessions.filter(s => ids.has(s.id));
+  const chosen = sessions.filter(s => !s.internal && ids.has(s.id));
   if (!chosen.length || chosen.length !== ids.size) throw new Error(storageText('notFound'));
   for (const s of sessions) {
     if (!s.storedPath) continue;
