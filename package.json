@@ -1,6 +1,6 @@
 {
   "name": "codex-session-cleanup",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "List local Codex sessions on macOS and clean up selected conversations and their Codex app entries.",
   "license": "MIT",
   "repository": {
