@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tgz
+*.log
+.DS_Store
+.npmrc
+.env
+.env.local
+
+/Agent/
+/AGENTS.md

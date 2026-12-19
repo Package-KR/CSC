@@ -1,0 +1,32 @@
+{
+  "name": "codex-session-cleanup",
+  "version": "0.1.0",
+  "description": "List local Codex sessions on macOS and clean up selected conversations and their Codex app entries.",
+  "type": "module",
+  "bin": {
+    "codex-session-cleanup": "bin/codex-session-cleanup.js"
+  },
+  "files": [
+    "dist/src/**/*.js",
+    "bin/codex-session-cleanup.js"
+  ],
+  "engines": {
+    "node": "^22.18.0 || >=24"
+  },
+  "keywords": [
+    "codex",
+    "macos",
+    "cli",
+    "session-manager",
+    "cleanup"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
+  }
+}
