@@ -109,6 +109,8 @@ test('selective cleanup verifies app lists, keeps projects, other chats and orig
   assert.equal(readdirSync(trash).length, 0);
   const original = readFileSync(file(first));
   const result = await cleanup(home, trash, plan.selected, idle);
+  assert.equal(result.mode, 'trash');
+  assert.ok(result.folder);
   assert.deepEqual(readFileSync(join(result.folder, first)), original);
   assert.equal(existsSync(file(first)), false);
   assert.equal(readFileSync(file(second), 'utf8'), 'archive');
@@ -136,6 +138,7 @@ test('selective cleanup verifies app lists, keeps projects, other chats and orig
 test('all includes archived and stale local app entries but preserves other files and remote entries', async t => {
   const { home, trash, file } = fixture(t);
   const result = await cleanup(home, trash, scan(home), idle);
+  assert.ok(result.folder);
   assert.equal(result.files, 2);
   assert.equal(result.sessions, 3);
   assert.deepEqual(scan(home), []);
@@ -145,6 +148,100 @@ test('all includes archived and stale local app entries but preserves other file
   assert.equal(readFileSync(join(result.folder, second), 'utf8'), 'archive');
   assert.equal(readFileSync(file('session_index.jsonl'), 'utf8'), '');
   assert.equal(readFileSync(file('history.jsonl'), 'utf8'), '');
+});
+
+test('permanent mode deletes only the chosen session and its temporary backup', async t => {
+  const { home, trash, project, file } = fixture(t);
+  const old = join(trash, 'Codex-Session-Cleanup-previous');
+  mkdirSync(old);
+  writeFileSync(join(old, 'manifest.json'), 'keep');
+  const plan = preview(home, scan(home), new Set([one]));
+  const result = await cleanup(home, trash, plan.selected, idle, 'permanent');
+  assert.equal(result.mode, 'permanent');
+  assert.equal(result.folder, undefined);
+  assert.equal(result.files, 1);
+  assert.equal(result.sessions, 1);
+  assert.ok(!readdirSync(home).some(name => name.startsWith('.codex-session-cleanup')));
+  assert.deepEqual(readdirSync(trash), ['Codex-Session-Cleanup-previous']);
+  assert.equal(readFileSync(join(old, 'manifest.json'), 'utf8'), 'keep');
+  assert.equal(existsSync(file(first)), false);
+  assert.equal(readFileSync(file(second), 'utf8'), 'archive');
+  assert.equal(readFileSync(join(project, 'work.txt'), 'utf8'), 'unrelated work');
+  assert.deepEqual(scan(home).map(s => s.id).sort(), [two, stale]);
+  assert.deepEqual(query(home, state, 'SELECT id FROM threads'), [[two]]);
+  assert.deepEqual(query(home, catalog, 'SELECT display_title FROM local_thread_catalog'), [['two'], ['cloud'], ['no file']]);
+});
+
+test('permanent mode also handles all sessions without access to the Trash', async t => {
+  const { home, trash, file } = fixture(t);
+  const missing = join(trash, 'not-created');
+  await assert.rejects(cleanup(home, missing, scan(home), idle), /휴지통/);
+  const result = await cleanup(home, missing, scan(home), idle, 'permanent');
+  assert.equal(result.sessions, 3);
+  assert.equal(result.files, 2);
+  assert.equal(result.folder, undefined);
+  assert.deepEqual(scan(home), []);
+  assert.deepEqual(readdirSync(trash), []);
+  assert.ok(!readdirSync(home).some(name => name.startsWith('.codex-session-cleanup')));
+  assert.equal(readFileSync(file('session_index.jsonl'), 'utf8'), '');
+  assert.equal(readFileSync(file('sessions/other.jsonl'), 'utf8'), 'unrelated');
+  assert.deepEqual(query(home, catalog, 'SELECT display_title FROM local_thread_catalog'), [['cloud']]);
+});
+
+test('permanent mode restores files when a writer returns before commit', async t => {
+  const { home, trash, file } = fixture(t);
+  const before = scan(home);
+  const original = readFileSync(file(first));
+  let calls = 0;
+  await assert.rejects(cleanup(home, trash, before, () => {
+    if (++calls === 3) {
+      assert.equal(existsSync(file(first)), false);
+      throw new Error('writer restarted');
+    }
+  }, 'permanent'), /writer restarted/);
+  assert.deepEqual(scan(home), before);
+  assert.deepEqual(readFileSync(file(first)), original);
+  assert.equal(readFileSync(file(second), 'utf8'), 'archive');
+  assert.deepEqual(readdirSync(trash), []);
+  assert.ok(!readdirSync(home).some(name => name.startsWith('.codex-session-cleanup')));
+});
+
+test('permanent mode retains recovery data when rollback would overwrite a new file', async t => {
+  const { home, trash, file } = fixture(t);
+  const original = readFileSync(file(first));
+  let calls = 0;
+  await assert.rejects(cleanup(home, trash, scan(home), () => {
+    if (++calls === 3) {
+      writeFileSync(file(first), 'new session data');
+      throw new Error('writer restarted');
+    }
+  }, 'permanent'), /백업.*\.codex-session-cleanup-tmp-/);
+  const folder = readdirSync(home).find(name => name.startsWith('.codex-session-cleanup-tmp-'));
+  assert.ok(folder);
+  assert.deepEqual(readFileSync(join(home, folder, first)), original);
+  assert.equal(readFileSync(file(first), 'utf8'), 'new session data');
+  assert.equal(existsSync(join(home, folder, 'manifest.json')), true);
+  assert.equal(existsSync(file('.codex-session-cleanup.lock')), false);
+  assert.deepEqual(readdirSync(trash), []);
+});
+
+test('permanent mode keeps the recovery folder if an unrecognized file appears', async t => {
+  const { home, trash, file } = fixture(t);
+  const original = readFileSync(file(first));
+  let backup = '';
+  let calls = 0;
+  await assert.rejects(cleanup(home, trash, scan(home), () => {
+    if (++calls === 3) {
+      const folder = readdirSync(home).find(name => name.startsWith('.codex-session-cleanup-tmp-'));
+      assert.ok(folder);
+      backup = join(home, folder);
+      writeFileSync(join(backup, 'sessions', 'keep.txt'), 'unrelated');
+    }
+  }, 'permanent'), /영구 삭제가 완료되지 않았습니다/);
+  assert.equal(readFileSync(join(backup, 'sessions', 'keep.txt'), 'utf8'), 'unrelated');
+  assert.deepEqual(readFileSync(join(backup, first)), original);
+  assert.equal(existsSync(file('.codex-session-cleanup.lock')), false);
+  assert.deepEqual(readdirSync(trash), []);
 });
 
 test('only user chats can be selected, even when names and storage sources overlap', async t => {
@@ -258,6 +355,7 @@ test('committed WAL data is included in backups before a selective cleanup', asy
     assert.ok(existsSync(file(state + '-wal')));
     const plan = preview(home, scan(home), new Set([one]));
     const { folder } = await cleanup(home, trash, plan.selected, idle);
+    assert.ok(folder);
     assert.deepEqual(query(folder, state, 'SELECT is_pinned FROM threads'), [[0], [0]]);
     assert.deepEqual(query(home, state, 'SELECT id FROM threads'), [[two]]);
   } finally { writer.close(); }

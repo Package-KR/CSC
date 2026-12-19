@@ -78,18 +78,19 @@ async function main() {
   const plan = preview(home, inventory, new Set(ids));
   showPreview(home, plan, dryRun);
   if (dryRun) return console.log(t.dryDone);
-  if (!await confirm(plan.selected.length, running)) return console.log(t.canceled);
+  const mode = await confirm(plan.selected.length, running);
+  if (!mode) return console.log(t.canceled);
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
   // 정리 도중 종료 신호를 받았을 때의 안내
   const defer = () => console.error(t.defer);
   for (const signal of signals) process.on(signal, defer);
-  const result = await cleanup(home, join(homedir(), '.Trash'), plan.selected, assertIdle,
-    path => console.log(t.backup + ' — ' + terminalText(path)))
+  const result = await cleanup(home, join(homedir(), '.Trash'), plan.selected, assertIdle, mode)
     .finally(() => {
       for (const signal of signals) process.off(signal, defer);
     });
-  console.log(t.moved(result.files));
+  if (result.folder) console.log(t.backup + ' — ' + terminalText(result.folder));
+  console.log(result.mode === 'permanent' ? t.deleted(result.files) : t.moved(result.files));
   console.log(t.verified(result.sessions));
   console.log(t.reopen);
 }

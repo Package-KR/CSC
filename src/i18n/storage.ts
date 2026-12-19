@@ -17,12 +17,12 @@ const messages = {
     zh: '找不到 macOS 废纸篓。',
     'zh-Hant': '找不到 macOS 垃圾桶。',
   },
-  trashVolume: {
-    ko: '다른 볼륨의 휴지통으로 세션을 옮길 수 없습니다.',
-    en: 'Cannot move sessions to the Trash on another volume.',
-    ja: '別のボリュームのゴミ箱にセッションを移動できません。',
-    zh: '无法将会话移到其他宗卷的废纸篓。',
-    'zh-Hant': '無法將工作階段移至其他卷宗的垃圾桶。',
+  differentVolume: {
+    ko: '세션 파일과 작업 폴더가 같은 볼륨에 있어야 합니다.',
+    en: 'Session files and the cleanup folder must be on the same volume.',
+    ja: 'セッションファイルと作業フォルダは同じボリュームに置いてください。',
+    zh: '会话文件和工作文件夹必须位于同一宗卷。',
+    'zh-Hant': '對話檔案和工作資料夾必須位於同一個卷宗。',
   },
   dbChanged: {
     ko: 'DB가 변경됐습니다',
@@ -67,11 +67,18 @@ const messages = {
     'zh-Hant': '還原位置已有新檔案',
   },
   cleanupCheck: {
-    ko: '정리 후 일부 세션 데이터가 남아 있거나 휴지통 검증에 실패했습니다.',
-    en: 'Some session data remains or the files in the Trash could not be verified.',
-    ja: 'セッションデータが一部残っているか、ゴミ箱内のファイルを確認できませんでした。',
-    zh: '部分会话数据仍然存在，或无法验证废纸篓中的文件。',
-    'zh-Hant': '部分工作階段資料仍然存在，或無法驗證垃圾桶中的檔案。',
+    ko: '정리 후 일부 세션 데이터가 남아 있거나 옮긴 파일을 확인할 수 없습니다.',
+    en: 'Some session data remains or the moved files could not be verified.',
+    ja: 'セッションデータが一部残っているか、移動したファイルを確認できませんでした。',
+    zh: '部分会话数据仍然存在，或无法验证已移动的文件。',
+    'zh-Hant': '部分對話資料仍然存在，或無法驗證已移動的檔案。',
+  },
+  temporaryCleanup: {
+    ko: '영구 삭제가 완료되지 않았습니다. 임시 폴더를 확인하세요',
+    en: 'Permanent deletion is incomplete. Check the temporary folder',
+    ja: '完全な削除が完了していません。一時フォルダを確認してください',
+    zh: '永久删除未完成。请检查临时文件夹',
+    'zh-Hant': '未完成永久刪除。請檢查暫存資料夾',
   },
   partialCleanup: {
     ko: '일부 변경이 남아 있을 수 있습니다. 앱을 열기 전에 백업을 확인하세요',

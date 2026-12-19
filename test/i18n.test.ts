@@ -34,6 +34,9 @@ test('all locales provide confirmation, safety warnings and verification message
   for (const lang of variants) {
     setLanguage(lang);
     const t = cliText();
+    assert.match(t.chooseMode, /1 .+ 2 .+ Q /);
+    assert.match(t.confirmPermanent(3), /DELETE/);
+    assert.notEqual(t.deleted(1), t.moved(1));
     for (const value of Object.values(t)) {
       if (typeof value === 'function') {
         for (const count of [0, 1, 234]) assert.ok(value(count).includes(String(count)));

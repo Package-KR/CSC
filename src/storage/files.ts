@@ -151,7 +151,7 @@ export function updateText(home: string, folder: string, { file, before, after }
   };
 }
 
-// 세션 파일을 휴지통으로 옮기고 복구 함수 반환
+// 세션 파일을 작업 폴더로 옮기고 복구 함수 반환
 export function moveRollout(home: string, folder: string, { file, ino, size, mtimeMs }: Rollout) {
   const path = join(home, file);
   const current = safeStat(path);

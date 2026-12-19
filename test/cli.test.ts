@@ -9,6 +9,8 @@ import {
   mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from 'node:fs';
 
+import { chooseDeletion } from '../src/ui/terminal.js';
+
 import type { TestContext } from 'node:test';
 
 const cli = join(import.meta.dirname, '../src/cli.js');
@@ -92,6 +94,26 @@ function fixture(t: TestContext, withInternal = false) {
   };
 }
 
+test('deletion defaults to Trash and requires a distinct confirmation for permanent deletion', async () => {
+  // 주어진 입력으로만 삭제 방식과 최종 확인 진행
+  async function answer(...entries: string[]) {
+    const result = await chooseDeletion(3, async () => {
+      assert.ok(entries.length);
+      return entries.shift()!;
+    });
+    assert.equal(entries.length, 0);
+    return result;
+  }
+  assert.equal(await answer('', 'y'), 'trash');
+  assert.equal(await answer('1', 'yes'), 'trash');
+  assert.equal(await answer('2', 'DELETE'), 'permanent');
+  for (const input of [
+    ['', ''], ['1', 'n'], ['1', 'DELETE'], ['2', ''], ['2', 'y'], ['2', 'delete'], ['2', ' DELETE '], ['q'], ['3'],
+  ]) {
+    assert.equal(await answer(...input), undefined);
+  }
+});
+
 test('help describes selection, listing and safe preview', t => {
   const result = fixture(t)('--help');
   assert.equal(result.status, 0, result.stderr);
@@ -161,6 +183,7 @@ test('language overrides translate help, previews and errors without altering ti
     assert.ok(usage.stdout.includes(help));
     const preview = run('--lang=' + lang, '--all', '--dry-run');
     assert.equal(preview.status, 0, preview.stderr);
+    assert.doesNotMatch(preview.stdout, /DELETE|\[y\/N\]|\[1\] ›/);
     for (const expected of [notice, archivedLabel, archived, '보관 대화']) {
       assert.ok(preview.stdout.includes(expected), preview.stdout);
     }

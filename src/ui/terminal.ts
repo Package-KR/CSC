@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline/promises';
 import { cliText } from '../i18n/cli.ts';
 import { language } from '../i18n/locale.ts';
 
-import type { CleanupPlan } from '../sessions/cleanup.ts';
+import type { CleanupPlan, DeletionMode } from '../sessions/cleanup.ts';
 import type { SessionSummary } from '../sessions/inventory.ts';
 
 // 제목과 경로에서 터미널 제어 문자 제거
@@ -27,8 +27,23 @@ export function showSessions(sessions: readonly SessionSummary[]) {
   }
 }
 
+// 삭제 방식 선택과 방식별 최종 확인
+export async function chooseDeletion(
+  count: number, ask: (message: string) => Promise<string>,
+): Promise<DeletionMode | undefined> {
+  const t = cliText();
+  const choice = (await ask(t.chooseMode + ' [1] › ')).trim();
+  if (choice === '2') {
+    const answer = await ask(t.confirmPermanent(count) + ' › ');
+    return answer === 'DELETE' ? 'permanent' : undefined;
+  }
+  if (choice && choice !== '1') return;
+  const answer = await ask(t.confirm(count) + ' [y/N] ');
+  return /^(y|yes)$/i.test(answer.trim()) ? 'trash' : undefined;
+}
+
 // 관련 앱 종료 확인과 사용자 동의 요청
-export async function confirm(count: number, running: () => boolean): Promise<boolean> {
+export async function confirm(count: number, running: () => boolean): Promise<DeletionMode | undefined> {
   const t = cliText();
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(t.noTty);
   if (process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID) throw new Error(t.insideCodex);
@@ -37,10 +52,9 @@ export async function confirm(count: number, running: () => boolean): Promise<bo
   try {
     while (running()) {
       const input = await prompt.question(t.quit + ' › ');
-      if (input.trim()) return false;
+      if (input.trim()) return;
     }
-    const answer = await prompt.question(t.confirm(count) + ' [y/N] ');
-    return /^(y|yes)$/i.test(answer.trim());
+    return await chooseDeletion(count, message => prompt.question(message));
   } finally { prompt.close(); }
 }
 

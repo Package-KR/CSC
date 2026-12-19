@@ -1,5 +1,5 @@
-import { join } from 'node:path';
-import { constants, copyFileSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { constants, copyFileSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import { storageText } from '../i18n/storage.ts';
 import { scan, selectedSessions } from './inventory.ts';
@@ -11,6 +11,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Store } from '../storage/database.ts';
 
 export type CleanupPlan = ReturnType<typeof preview>;
+export type DeletionMode = 'trash' | 'permanent';
 
 // 저장소를 수정하지 않고 정리 대상 계산
 export function preview(home: string, sessions: Session[], ids: ReadonlySet<string>) {
@@ -37,14 +38,48 @@ function validateSelection(home: string, ids: Set<string>, selected: Session[]) 
   return fresh.flatMap(s => s.files);
 }
 
+// 이번 작업의 파일과 상위 폴더만 삭제 대상으로 등록
+function prepareDiscard(folder: string, files: string[]) {
+  const original = safeStat(folder, true)!;
+  const allowed = new Set(files.map(file => join(folder, file)));
+  const parents = new Set<string>();
+  for (const file of allowed) {
+    for (let dir = dirname(file); dir.startsWith(folder + '/'); dir = dirname(dir)) parents.add(dir);
+  }
+
+  // 예상하지 못한 항목이 있으면 복구 자료를 그대로 보존
+  return () => {
+    try {
+      const current = safeStat(folder, true);
+      if (current?.ino !== original.ino || current.dev !== original.dev) throw new Error(storageText('fileChanged'));
+      const dirs = [folder];
+      const targets: string[] = [];
+      for (const dir of dirs) {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const path = join(dir, entry.name);
+          if (entry.isDirectory() && parents.has(path)) dirs.push(path);
+          else if (entry.isFile() && allowed.has(path)) targets.push(path);
+          else throw new Error(storageText('fileChanged') + ' — ' + path);
+        }
+      }
+      for (const path of targets) unlinkSync(path);
+      for (const dir of dirs.reverse()) rmdirSync(dir);
+    } catch (error) {
+      throw new Error(storageText('temporaryCleanup') + ' — ' + folder + '\n' + String(error));
+    }
+  };
+}
+
 // 잠금과 백업, 정리, 검증 및 실패 시 복구
 export async function cleanup(
   home: string, trash: string, selected: Session[], assertIdle: () => void,
-  onBackup: (path: string) => void = () => {},
+  mode: DeletionMode = 'trash',
 ) {
   assertIdle();
-  const trashStat = safeStat(trash, true);
-  if (!trashStat) throw new Error(storageText('trashMissing'));
+  const permanent = mode === 'permanent';
+  const parent = permanent ? home : trash;
+  const destination = safeStat(parent, true);
+  if (!destination) throw new Error(storageText(permanent ? 'homeMissing' : 'trashMissing'));
   const ids = new Set(selected.map(s => s.id));
   const lock = join(home, '.codex-session-cleanup.lock');
   writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
@@ -52,19 +87,28 @@ export async function cleanup(
   const undo: (() => void)[] = [];
   let committed = 0;
   let folder = '';
+  let discardTemporary: (() => void) | undefined;
+  let canDiscard = false;
   try {
     const files = validateSelection(home, ids, selected);
-    if (files.some(f => safeStat(join(home, f.file))!.dev !== trashStat.dev)) {
-      throw new Error(storageText('trashVolume'));
+    if (files.some(f => safeStat(join(home, f.file))!.dev !== destination.dev)) {
+      throw new Error(storageText('differentVolume'));
     }
     const changes = dbChanges(home, ids);
     const texts = textChanges(home, ids);
-    folder = mkdtempSync(join(trash, 'Codex-Session-Cleanup-' + new Date().toISOString().replaceAll(':', '-') + '-'));
-    onBackup(folder);
-    writeFileSync(join(folder, 'manifest.json'), JSON.stringify({
+    const prefix = permanent ? '.codex-session-cleanup-tmp-' :
+      'Codex-Session-Cleanup-' + new Date().toISOString().replaceAll(':', '-') + '-';
+    folder = mkdtempSync(join(parent, prefix));
+    const manifest = {
       home, ids: [...ids], rollouts: files.map(f => f.file), databases: [...changes.keys()],
       metadata: texts.map(t => t.file),
-    }, null, 2), { mode: 0o600 });
+    };
+    if (permanent) {
+      discardTemporary = prepareDiscard(folder, [
+        'manifest.json', ...manifest.rollouts, ...manifest.databases, ...manifest.metadata,
+      ]);
+    }
+    writeFileSync(join(folder, 'manifest.json'), JSON.stringify(manifest, null, 2), { flag: 'wx', mode: 0o600 });
 
     for (const [store, count] of changes) {
       const db = connect(home, store, true);
@@ -87,10 +131,14 @@ export async function cleanup(
       committed++;
     }
     if (scan(home).some(s => ids.has(s.id)) || dbChanges(home, ids).size || textChanges(home, ids).length ||
-        files.some(f => safeStat(join(folder, f.file))?.size !== f.size)) {
+        files.some(f => {
+          const moved = safeStat(join(folder, f.file));
+          return !moved || moved.ino !== f.ino || moved.size !== f.size || moved.mtimeMs !== f.mtimeMs;
+        })) {
       throw new Error(storageText('cleanupCheck'));
     }
-    return { folder, files: files.length, sessions: ids.size, dbs: changes.size, texts: texts.length };
+    canDiscard = true;
+    return { mode, folder: permanent ? undefined : folder, files: files.length, sessions: ids.size, dbs: changes.size, texts: texts.length };
   } catch (error) {
     const problems: unknown[] = [error];
     if (!committed) {
@@ -102,9 +150,14 @@ export async function cleanup(
       throw new Error(storageText('partialCleanup') + ' — ' + folder +
         '\n' + problems.map(String).join('\n'));
     }
+    canDiscard = true;
     throw error;
   } finally {
-    for (const db of dbs.values()) db.close();
-    unlinkSync(lock);
+    try {
+      for (const db of dbs.values()) db.close();
+      if (canDiscard) discardTemporary?.();
+    } finally {
+      unlinkSync(lock);
+    }
   }
 }
