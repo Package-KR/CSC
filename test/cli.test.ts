@@ -67,6 +67,10 @@ function fixture(t: TestContext, withInternal = false) {
     state.close();
     catalog.close();
   }
+  writeFileSync(join(home, '.codex-global-state.json'), JSON.stringify({
+    'local-projects': { app: { id: 'app', name: 'Atlas', rootPaths: [] } },
+    'thread-project-assignments': { [current]: { projectKind: 'local', projectId: 'app' } },
+  }));
 
   // 검증용 변경 전후 상태 수집
   function snapshot() {
@@ -132,6 +136,7 @@ test('list and all-session preview include active and archived local sessions', 
   for (const result of [run('--list'), run('--all', '--dry-run')]) {
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(current), result.stdout);
+    assert.match(result.stdout, /새 대화  \(Atlas\)/);
     assert.ok(result.stdout.includes(archived), result.stdout);
   }
 });
@@ -176,7 +181,7 @@ test('non-interactive calls cannot silently confirm deletion', t => {
 test('explicit all reviews both lists in distinct sections before asking for confirmation', t => {
   const result = fixture(t)('--all', '--lang', 'ko');
   assert.notEqual(result.status, 0);
-  assert.match(result.stdout, /일반 대화 1개[\s\S]*새 대화[\s\S]*보관함 1개[\s\S]*보관 대화/);
+  assert.match(result.stdout, /일반 대화 1개[\s\S]*새 대화  \(Atlas\)[\s\S]*보관함 1개[\s\S]*보관 대화/);
 });
 
 test('language overrides translate help, previews and errors without altering titles or UUIDs', t => {

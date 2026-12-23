@@ -1,15 +1,18 @@
 import { join, resolve, relative } from 'node:path';
 
 import { storageText } from '../i18n/storage.ts';
-import { catalog, readThreads, state, stores } from '../storage/database.ts';
+import { catalog, connect, readThreads, settings, state, stores } from '../storage/database.ts';
 import { filterLines, readText, safeStat, uuid, walkRollouts } from '../storage/files.ts';
+import { assignedProjects } from '../storage/settings.ts';
 
 import type { Rollout } from '../storage/files.ts';
+import type { AppProject } from '../storage/settings.ts';
 
 export interface SessionSummary {
   id: string;
   title: string;
   cwd: string;
+  project?: AppProject;
   updatedAt: number;
   archived: boolean;
 }
@@ -44,6 +47,20 @@ function isInternal(row: Record<string, unknown>): boolean {
     return Object.hasOwn(source, 'subagent') || Object.hasOwn(source, 'guardian_review');
   } catch {
     return false;
+  }
+}
+
+// 현재 설정 DB가 없는 버전에서만 이전 JSON 설정 사용
+function sessionProjects(home: string, hasSettingsDb: boolean) {
+  if (!hasSettingsDb) {
+    const file = join(home, '.codex-global-state.json');
+    return safeStat(file) ? assignedProjects(readText(file)) : undefined;
+  }
+  const db = connect(home, settings);
+  try {
+    return assignedProjects(db);
+  } finally {
+    db.close();
   }
 }
 
@@ -102,7 +119,10 @@ export function scan(home: string): Session[] {
     });
   }
 
+  const projects = sessionProjects(home, available.includes(settings));
   for (const s of sessions.values()) {
+    const project = projects?.get(s.id);
+    if (project) s.project = project;
     if (!s.files.length) s.title = storageText('listOnly') + ' ' + (s.title || s.id);
   }
   return [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));

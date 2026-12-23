@@ -4,6 +4,11 @@ import type { DatabaseSync } from 'node:sqlite';
 
 type Fields = Record<string, unknown>;
 
+export interface AppProject {
+  id: string;
+  name: string;
+}
+
 const globalKeys = [
   "pinned-thread-ids", "projectless-thread-ids", "thread-project-assignments",
   "thread-project-membership-host-ids", "sidebar-project-thread-orders", "thread-titles",
@@ -43,6 +48,52 @@ function localIds(global: Fields, ids: ReadonlySet<string>): ReadonlySet<string>
   const hosts = global["thread-project-membership-host-ids"];
   if (!object(hosts)) return ids;
   return new Set([...ids].filter(id => !Object.hasOwn(hosts, id) || hosts[id] === "local"));
+}
+
+// 앱 프로젝트 표시에 필요한 전역 설정만 조회
+function projectSettings(source: DatabaseSync | string): Fields {
+  if (typeof source === 'string') {
+    const root = parse(source);
+    return object(root) ? root : {};
+  }
+  const fields: Fields = {};
+  const rows = source.prepare(`SELECT key, value FROM main.settings
+    WHERE scope = 'global' AND key IN ('local-projects', 'thread-project-assignments',
+      'thread-project-membership-host-ids', 'projectless-thread-ids')`);
+  for (const { key, value } of rows.iterate()) {
+    if (typeof key !== 'string' || typeof value !== 'string' || Object.hasOwn(fields, key)) return {};
+    fields[key] = parse(value);
+  }
+  return fields;
+}
+
+// 폴더 유무와 관계없이 로컬 대화에 명시적으로 연결된 앱 프로젝트 확인
+export function assignedProjects(source: DatabaseSync | string) {
+  const result = new Map<string, AppProject>();
+  const fields = projectSettings(source);
+  const projects = fields['local-projects'];
+  const assignments = fields['thread-project-assignments'];
+  if (!object(projects) || !object(assignments)) return result;
+  const projectless = fields['projectless-thread-ids'];
+  const excluded = new Set<string>();
+  if (Array.isArray(projectless)) {
+    for (const item of projectless) {
+      if (typeof item === 'string') excluded.add(item.replace(/^local:/, ''));
+      else if (object(item) && item.hostId === 'local' && typeof item.threadId === 'string') excluded.add(item.threadId);
+    }
+  }
+  for (const id of localIds(fields, new Set(Object.keys(assignments)))) {
+    if (excluded.has(id)) continue;
+    const link = assignments[id];
+    if (object(link) && link.projectKind !== 'local') continue;
+    const key = object(link) ? link.projectId : link;
+    if (typeof key !== 'string' || !key || !Object.hasOwn(projects, key)) continue;
+    const project = projects[key];
+    if (!object(project) || (project.id !== undefined && project.id !== key)) continue;
+    const name = typeof project.name === 'string' ? project.name.trim().normalize('NFC') : '';
+    if (name) result.set(id, { id: key, name });
+  }
+  return result;
 }
 
 // 영역별 로컬 참조 정리와 변경된 키 수집

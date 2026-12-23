@@ -8,7 +8,7 @@ import { backupPath, safeStat } from './files.ts';
 
 export const state = 'state_5.sqlite';
 export const catalog = 'sqlite/codex.db';
-const settings = '.codex-global-state.sqlite';
+export const settings = '.codex-global-state.sqlite';
 const plans = {
   [state]: {
     thread_dynamic_tools: 'thread_id', thread_attachments: 'thread_id',

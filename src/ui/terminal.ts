@@ -21,11 +21,15 @@ export function terminalText(value: string): string {
 export function showSessions(sessions: readonly SessionSummary[]) {
   const t = cliText();
   const format = new Intl.DateTimeFormat(language(), { year: 'numeric', month: '2-digit', day: '2-digit' });
-  for (const s of projectTabs(sessions).flat().flatMap(project => project.sessions)) {
-    const date = new Date(s.updatedAt);
-    const day = s.updatedAt && Number.isFinite(date.getTime()) ? format.format(date) : t.noDate;
-    console.log(s.id, day, s.archived ? t.archived : t.active, terminalText(s.title).slice(0, 90) || t.untitled);
-    if (s.cwd) console.log('  ' + terminalText(s.cwd));
+  for (const project of projectTabs(sessions).flat()) {
+    const name = terminalText(project.name) || pickerText().missing;
+    for (const s of project.sessions) {
+      const date = new Date(s.updatedAt);
+      const day = s.updatedAt && Number.isFinite(date.getTime()) ? format.format(date) : t.noDate;
+      const title = terminalText(s.title).slice(0, 90) || t.untitled;
+      console.log(s.id, day, s.archived ? t.archived : t.active, title + '  (' + name + ')');
+      if (s.cwd) console.log('  ' + terminalText(s.cwd));
+    }
   }
 }
 
