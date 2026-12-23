@@ -106,6 +106,122 @@ test('project counts, tab counts and selection labels are readable with and with
   assert.deepEqual(picker.lines(80, 24, true).map(line => stripVTControlCharacters(line)), plain);
 });
 
+test('project spacing, indented chats and a quiet cursor keep focus distinct from selection', () => {
+  const picker = new Picker(sessions);
+  const screen = picker.lines(136, 20, true);
+  const plain = screen.map(line => stripVTControlCharacters(line));
+  const first = plain.findIndex(line => line.includes('App2'));
+  assert.equal(plain[first], '  App2  2개');
+  assert.match(plain[first + 1], /^>   \[ \] 대화-new/);
+  assert.match(plain[first + 2], /^    \[ \] 대화-old/);
+  assert.equal(plain[first + 3], '');
+  assert.equal(plain[first + 4], '  App10  1개');
+  assert.doesNotMatch(screen.join('\n'), /\x1b\[(?:\d+;)*7(?:;\d+)*m/);
+  assert.match(screen[first + 1], /\x1b\[1;36m>/);
+  assert.match(screen.join('\n'), /\x1b\[2mEnter 삭제 검토/);
+  press(picker, 'space', 'down');
+  const moved = picker.lines(136, 20);
+  assert.match(moved[first + 1], /^    \[✓\] 대화-new/);
+  assert.match(moved[first + 2], /^>   \[ \] 대화-old/);
+  expectSelection(picker, 'new');
+});
+
+test('project gaps share the paging budget and disappear on short screens', () => {
+  const items = Array.from({ length: 9 }, (_, n) => chat('row' + n, '/dev/App' + n, n));
+  const picker = new Picker(items);
+  const page = picker.lines(80, 15);
+  assert.equal(page.length, 15);
+  assert.equal(page.filter(line => !line).length, 2);
+  assert.ok(page.some(line => line.includes('대화-row2')));
+  picker.press({ name: 'pagedown', sequence: '' }, 15);
+  assert.match(picker.lines(80, 15).join('\n'), /^> .*대화-row3/m);
+  const compact = picker.lines(80, 10);
+  assert.ok(compact.length <= 10);
+  assert.ok(!compact.includes(''));
+  assert.match(compact.join('\n'), /^> .*대화-row3/m);
+  picker.press({ name: 'pageup', sequence: '' }, 15);
+  assert.match(picker.lines(80, 15).join('\n'), /^> .*대화-row0/m);
+});
+
+test('the large heading fits above the tabs and all five chats in a 22-line window', () => {
+  const chats = Array.from({ length: 5 }, (_, i) => chat(String(i), '/Project' + Math.max(1, i), i));
+  const picker = new Picker(chats);
+  for (const columns of [80, 136]) {
+    const screen = picker.lines(columns, 22);
+    assert.equal(screen.length, columns === 80 ? 22 : 21);
+    assert.ok(screen.slice(0, 3).every(line => /[▀▄█]/.test(line) && !line.includes('…')));
+    assert.equal(screen[3], '');
+    assert.match(screen[4], /\[일반 대화 5\] +보관함 0 {4,}프로젝트명 ↑ +최근 활동 ↓$/);
+    assert.match(screen[5], /^ +─+$/);
+    assert.match(screen[6], /Project1/);
+    const bottom = screen.lastIndexOf(screen[5]);
+    assert.match(screen[bottom - 1], /대화-4/);
+    assert.match(screen[bottom + 1], /0개 선택/);
+    assert.match(screen[bottom + 2], /←→ 목록 전환 +↑↓ 이동/);
+    assert.equal(screen.filter(line => line.includes('대화-')).length, 5);
+  }
+  const snug = picker.lines(136, 21);
+  assert.match(snug[3], /일반 대화 5/);
+  assert.equal(snug.filter(line => line.includes('대화-')).length, 5);
+  for (const [columns, height] of [[79, 24], [136, 20], [80, 15], [38, 16]]) {
+    const screen = picker.lines(columns, height);
+    assert.equal(screen[0].replaceAll(' ', '').toLowerCase(), 'codexsessioncleanup');
+    assert.ok(screen.length <= height);
+  }
+});
+
+test('the toolbar hides sort hints before clipping either tab and keeps all actions in the footer', () => {
+  const picker = new Picker(sessions);
+  const screen = picker.lines(136, 24, true);
+  const plain = screen.map(line => stripVTControlCharacters(line));
+  const bar = plain.findIndex(line => line.includes('일반 대화'));
+  assert.match(screen[bar], /\x1b\[2m프로젝트명 ↑ +최근 활동 ↓\x1b\[0m$/);
+  assert.equal(plain[bar].replace(/[가-힣]/g, 'xx').length, plain[bar + 1].length);
+  assert.doesNotMatch(plain[bar], /←|목록 전환/);
+  press(picker, 'right');
+  const narrow = picker.lines(38, 20);
+  const nav = narrow.find(line => line.includes('보관함 3'));
+  assert.ok(nav);
+  assert.match(nav, /일반 4 +\[보관함 3\]/);
+  assert.doesNotMatch(nav, /프로젝트명|최근 활동|…/);
+  assert.match(narrow.slice(-3).join('\n'), /←→.*↑↓.*Space.*A.*Enter.*Q/s);
+});
+
+test('wide archive screens keep timestamps aligned near the titles and actions together', () => {
+  const chats = ['Build 42', 'Build 42', 'Test connection'].map((title, i) => ({
+    ...chat(String(i), '/dev/atlas', i, true), title, updatedAt: 0,
+  }));
+  const picker = new Picker(chats);
+  const color = picker.lines(136, 37, true);
+  const plain = color.map(line => stripVTControlCharacters(line));
+  const header = plain.findIndex(line => line.includes('프로젝트명'));
+  assert.ok(header >= 0);
+  assert.match(plain[header + 1], /^ +─+$/);
+  assert.equal(plain[header + 2], '');
+  assert.match(color[header + 3], /\x1b\[1;35m  atlas/);
+  const entries = plain.slice(header + 4, header + 7);
+  const start = entries[0].indexOf('날짜 미상');
+  assert.ok(start > 0 && start < 55);
+  assert.ok(entries.every(line => line.indexOf('날짜 미상') === start));
+  assert.doesNotMatch(color[header + 4], /\x1b\[2m날짜 미상/);
+  assert.equal(plain.at(-4), '');
+  assert.equal(plain.at(-3), plain[header + 1]);
+  assert.match(plain.at(-1)!, /←→ 목록 전환 +↑↓ 이동 +Space 선택 +A 보관함 전체 선택 +Enter 삭제 검토 +Q 종료$/);
+  assert.doesNotMatch(plain.at(-1)!, / {6}/);
+});
+
+test('timestamps leave space for longer titles and shortcuts survive smaller windows', () => {
+  const title = '가나다라'.repeat(10);
+  const picker = new Picker([{ ...sessions[0], title, updatedAt: 0 }]);
+  assert.ok(picker.lines(136, 24).some(line => line.includes(title) && line.endsWith('날짜 미상')));
+  assert.match(picker.lines(45, 13).join('\n'), /가나다라.*… +날짜 미상/);
+  for (const [width, height] of [[38, 7], [38, 10], [55, 13], [65, 13], [80, 20]]) {
+    const lines = picker.lines(width, height);
+    assert.ok(lines.length <= height);
+    assert.match(lines.join('\n'), /↑↓.*Space.*A.*Enter.*Q/s);
+  }
+});
+
 test('scrolling and resizing retain a project heading and keep the cursor on the intended chat', () => {
   const items = Array.from({ length: 20 }, (_, i) => chat(String(i), '/dev/One', i));
   const picker = new Picker(items);
@@ -182,6 +298,16 @@ test('all supported locales expose tab switching, selection and review shortcuts
       assert.match(full, select);
       for (const key of ['←', '→', 'Space', 'Enter', 'A', 'Q']) assert.ok(full.includes(key), locale + ' ' + key);
       assert.deepEqual(press(picker, 'space', 'return'), ['id-new']);
+      press(picker, 'right');
+      for (const columns of [80, 136]) {
+        const before = picker.lines(columns, 24);
+        press(picker, 'a');
+        const after = picker.lines(columns, 24);
+        assert.equal(after.length, before.length);
+        const keys = after.slice(after.findIndex(line => line.includes('←→'))).join('\n');
+        assert.match(keys, /←→ \S+.*↑↓ \S+.*Space \S+.*A \S+.*Enter \S+.*Q \S+/s);
+        press(picker, 'a');
+      }
     }
   } finally {
     setLanguage('ko');

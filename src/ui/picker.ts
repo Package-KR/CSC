@@ -2,7 +2,7 @@ import { emitKeypressEvents } from 'node:readline';
 
 import { pickerText } from '../i18n/picker.ts';
 import { projectTabs } from './projects.ts';
-import { pickerLines, rowBudget } from './picker-view.ts';
+import { pickerLines, projectGap, rowBudget } from './picker-view.ts';
 
 import type { Key } from 'node:readline';
 import type { SessionSummary } from '../sessions/inventory.ts';
@@ -19,12 +19,13 @@ export class PickerTab {
     this.rows = projects.flatMap(project => project.sessions.map(session => ({ project, session })));
   }
 
-  // 프로젝트 제목을 포함한 한 화면의 양방향 경계 계산
+  // 프로젝트 제목과 그룹 사이 여백을 포함한 양방향 페이지 경계 계산
   private boundary(start: number, direction: 1 | -1, budget: number) {
+    const gap = projectGap(budget);
     let i = start;
     while (this.rows[i]) {
-      const header = i === start || this.rows[i].project !== this.rows[i - direction].project;
-      const cost = header ? 2 : 1;
+      const newProject = i !== start && this.rows[i].project !== this.rows[i - direction].project;
+      const cost = i === start ? 2 : newProject ? 2 + gap : 1;
       if (budget < cost && i !== start) break;
       budget -= cost;
       i += direction;
