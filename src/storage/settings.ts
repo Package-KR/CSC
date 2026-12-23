@@ -67,13 +67,20 @@ function projectSettings(source: DatabaseSync | string): Fields {
   return fields;
 }
 
-// 폴더 유무와 관계없이 로컬 대화에 명시적으로 연결된 앱 프로젝트 확인
+// 대화별 프로젝트와 보관함에서 경로로 추정하면 안 되는 연결 정보 구분
 export function assignedProjects(source: DatabaseSync | string) {
-  const result = new Map<string, AppProject>();
   const fields = projectSettings(source);
   const projects = fields['local-projects'];
   const assignments = fields['thread-project-assignments'];
-  if (!object(projects) || !object(assignments)) return result;
+  if (!object(projects) || !object(assignments)) return;
+  const byThread = new Map<string, AppProject>();
+  const roots: { path: string; projectId: string }[] = [];
+  for (const [projectId, project] of Object.entries(projects)) {
+    if (!object(project) || !Array.isArray(project.rootPaths)) continue;
+    for (const path of project.rootPaths) {
+      if (typeof path === 'string') roots.push({ path, projectId });
+    }
+  }
   const projectless = fields['projectless-thread-ids'];
   const excluded = new Set<string>();
   if (Array.isArray(projectless)) {
@@ -82,18 +89,22 @@ export function assignedProjects(source: DatabaseSync | string) {
       else if (object(item) && item.hostId === 'local' && typeof item.threadId === 'string') excluded.add(item.threadId);
     }
   }
-  for (const id of localIds(fields, new Set(Object.keys(assignments)))) {
+  const hosts = fields['thread-project-membership-host-ids'];
+  if (object(hosts)) {
+    for (const [id, host] of Object.entries(hosts)) if (host !== 'local') excluded.add(id);
+  }
+  for (const [id, link] of Object.entries(assignments)) {
     if (excluded.has(id)) continue;
-    const link = assignments[id];
+    excluded.add(id);
     if (object(link) && link.projectKind !== 'local') continue;
     const key = object(link) ? link.projectId : link;
     if (typeof key !== 'string' || !key || !Object.hasOwn(projects, key)) continue;
     const project = projects[key];
     if (!object(project) || (project.id !== undefined && project.id !== key)) continue;
     const name = typeof project.name === 'string' ? project.name.trim().normalize('NFC') : '';
-    if (name) result.set(id, { id: key, name });
+    if (name) byThread.set(id, { id: key, name });
   }
-  return result;
+  return { byThread, excluded, roots };
 }
 
 // 영역별 로컬 참조 정리와 변경된 키 수집

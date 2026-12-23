@@ -1,4 +1,4 @@
-import { join, resolve, relative } from 'node:path';
+import { isAbsolute, join, resolve, relative } from 'node:path';
 
 import { storageText } from '../i18n/storage.ts';
 import { catalog, connect, readThreads, settings, state, stores } from '../storage/database.ts';
@@ -7,6 +7,8 @@ import { assignedProjects } from '../storage/settings.ts';
 
 import type { Rollout } from '../storage/files.ts';
 import type { AppProject } from '../storage/settings.ts';
+
+const labelLimit = 512;
 
 export interface SessionSummary {
   id: string;
@@ -32,7 +34,7 @@ function timestamp(value: unknown): number {
 
 // 비어 있지 않은 첫 번째 제목이나 경로 선택
 function label(...values: unknown[]): string {
-  for (const v of values) if (typeof v === 'string' && v.trim()) return v.slice(0, 512);
+  for (const v of values) if (typeof v === 'string' && v.trim()) return v.slice(0, labelLimit);
   return '';
 }
 
@@ -62,6 +64,33 @@ function sessionProjects(home: string, hasSettingsDb: boolean) {
   } finally {
     db.close();
   }
+}
+
+// 잘렸을 수 있는 경로와 상대 경로, 루트 폴더는 이름 추정에서 제외
+function projectPath(cwd: string) {
+  return isAbsolute(cwd) && cwd.length < labelLimit ? cwd.replace(/\/+$/, '') : '';
+}
+
+// 일반 대화의 프로젝트 중 다른 프로젝트와 경로를 공유하지 않는 항목만 사용
+function activeProjects(sessions: Map<string, Session>, links: NonNullable<ReturnType<typeof assignedProjects>>) {
+  const folders = new Map<string, AppProject>();
+  for (const [id, project] of links.byThread) {
+    const s = sessions.get(id);
+    if (!s || s.internal || s.archived) continue;
+    const path = projectPath(s.cwd);
+    if (path) folders.set(path, project);
+  }
+  for (const [id, project] of links.byThread) {
+    const s = sessions.get(id);
+    if (!s || s.internal) continue;
+    const path = projectPath(s.cwd);
+    if (folders.get(path)?.id !== project.id) folders.delete(path);
+  }
+  for (const root of links.roots) {
+    const path = projectPath(root.path);
+    if (folders.get(path)?.id !== root.projectId) folders.delete(path);
+  }
+  return folders;
 }
 
 // 로컬 파일과 색인, 앱 목록을 세션 ID로 통합
@@ -119,9 +148,13 @@ export function scan(home: string): Session[] {
     });
   }
 
-  const projects = sessionProjects(home, available.includes(settings));
+  const links = sessionProjects(home, available.includes(settings));
+  const folders = links && activeProjects(sessions, links);
   for (const s of sessions.values()) {
-    const project = projects?.get(s.id);
+    let project = links?.byThread.get(s.id);
+    if (links && s.archived && !s.internal && !links.excluded.has(s.id)) {
+      project = folders?.get(projectPath(s.cwd));
+    }
     if (project) s.project = project;
     if (!s.files.length) s.title = storageText('listOnly') + ' ' + (s.title || s.id);
   }

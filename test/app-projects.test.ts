@@ -111,3 +111,60 @@ test('current project IDs keep equally named projects distinct and override stal
   assert.ok(groups.every(group => group.sessions.length === 1));
   assert.equal(groups[2].sessions[0].id, loose);
 });
+
+test('an archive can use a unique live project on the exact same path, including in a selection', t => {
+  const main = randomUUID(), other = randomUUID(), loose = randomUUID();
+  const archived = Array.from({ length: 9 }, () => randomUUID());
+  const dir = '/projects/example/work';
+  const home = fixture(t, [
+    [main, dir], [loose, dir], [other, '/other/work', 1],
+    ...archived.map((id): [string, string, number] => [id, dir, 1]),
+  ]);
+  settings(home, { 'local-projects': projects, 'thread-project-assignments': { [main]: assignment } });
+  const sessions = scan(home);
+  const [active, saved] = projectTabs(sessions);
+  assert.deepEqual(active.map(p => p.name), ['Atlas', 'example/work']);
+  assert.deepEqual(saved.map(p => [p.name, p.sessions.length]), [['Atlas', 9], ['other/work', 1]]);
+  assert.deepEqual(saved[0].sessions.map(s => s.id), archived.slice().reverse());
+  const selected = sessions.filter(s => s.id === archived[0]);
+  assert.equal(selected[0].cwd, dir);
+  assert.equal(projectTabs(selected)[1][0].name, 'Atlas');
+});
+
+test('ambiguous paths and explicit non-membership keep archived chats out of inferred projects', t => {
+  const [a, b, c, shared, loose, remote, stale, direct] = Array.from({ length: 8 }, () => randomUUID());
+  const other = randomUUID();
+  const home = fixture(t, [
+    [a, '/shared'], [b, '/shared'], [c, '/work/d'], [shared, '/shared', 1],
+    [loose, '/work/d', 1], [remote, '/work/d', 1], [stale, '/work/d', 1], [direct, '/work/d', 1],
+  ]);
+  const second = { ...assignment, projectId: other };
+  settings(home, {
+    'local-projects': { ...projects, [other]: { id: other, name: 'Other' } },
+    'thread-project-assignments': {
+      [a]: assignment, [b]: second, [c]: assignment, [stale]: { ...assignment, projectId: 'missing' }, [direct]: second,
+    },
+    'thread-project-membership-host-ids': { [remote]: 'remote' },
+    'projectless-thread-ids': [loose],
+  });
+  const saved = projectTabs(scan(home))[1];
+  assert.deepEqual(saved.find(p => p.name === 'Other')?.sessions.map(s => s.id), [direct]);
+  assert.deepEqual(saved.find(p => p.name === 'shared')?.sessions.map(s => s.id), [shared]);
+  assert.deepEqual(saved.find(p => p.name === 'd')?.sessions.map(s => s.id), [stale, remote, loose]);
+});
+
+test('conflicting registered roots and archived assignments prevent a folder match', t => {
+  const [a, b, assigned, first, second, other] = Array.from({ length: 6 }, () => randomUUID());
+  const home = fixture(t, [
+    [a, '/shared/a'], [b, '/shared/b'], [assigned, '/shared/b', 1],
+    [first, '/shared/a', 1], [second, '/shared/b', 1],
+  ]);
+  settings(home, {
+    'local-projects': { ...projects, [other]: { id: other, name: 'Other', rootPaths: ['/shared/a/'] } },
+    'thread-project-assignments': {
+      [a]: assignment, [b]: assignment, [assigned]: { ...assignment, projectId: other },
+    },
+  });
+  const saved = projectTabs(scan(home))[1];
+  assert.deepEqual(saved.map(p => p.name), ['a', 'b', 'Other']);
+});
