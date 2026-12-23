@@ -4,13 +4,15 @@ import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { spawnSync } from 'node:child_process';
 
-import { pick } from './ui/picker.ts';
+import { pick, Picker } from './ui/picker.ts';
 import { scan } from './sessions/inventory.ts';
 import { cliText, usage } from './i18n/cli.ts';
 import { codexHome } from './storage/files.ts';
 import { cleanup, preview } from './sessions/cleanup.ts';
 import { detectLanguage, parseLanguage, setLanguage } from './i18n/locale.ts';
 import { showSessions, showPreview, confirm, terminalText } from './ui/terminal.ts';
+
+import type { CleanupPlan, DeletionMode } from './sessions/cleanup.ts';
 
 // 표시 언어 설정과 명령행 옵션 검증
 function options(args: string[]) {
@@ -72,14 +74,24 @@ async function main() {
   }
   if (!sessions.length) return console.log(t.empty);
 
-  const ids = values.all || dryRun ? sessions.map(s => s.id) : await pick(sessions);
-  if (!ids.length) return console.log(t.canceled);
+  const picker = values.all || dryRun ? undefined : new Picker(sessions);
+  for (;;) {
+    const ids = picker ? await pick(sessions, picker) : sessions.map(s => s.id);
+    if (!ids.length) return console.log(t.canceled);
 
-  const plan = preview(home, inventory, new Set(ids));
-  showPreview(home, plan, dryRun);
-  if (dryRun) return console.log(t.dryDone);
-  const mode = await confirm(plan.selected.length, running);
-  if (!mode) return console.log(t.canceled);
+    const plan = preview(home, inventory, new Set(ids));
+    showPreview(home, plan, dryRun);
+    if (dryRun) return console.log(t.dryDone);
+    const mode = await confirm(plan.selected.length, running, Boolean(picker));
+    if (mode === 'back' && picker) continue;
+    if (!mode || mode === 'back') return console.log(t.canceled);
+    return applyCleanup(home, plan, mode);
+  }
+}
+
+// 최종 확인한 대화만 정리하고 처리 결과 출력
+async function applyCleanup(home: string, plan: CleanupPlan, mode: DeletionMode) {
+  const t = cliText();
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
   // 정리 도중 종료 신호를 받았을 때의 안내

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { stripVTControlCharacters } from 'node:util';
 
 import { pick, Picker } from '../src/ui/picker.js';
 import { setLanguage } from '../src/i18n/locale.js';
@@ -9,13 +10,20 @@ import type { SessionSummary } from '../src/sessions/inventory.js';
 
 setLanguage('ko');
 
-const sessions: SessionSummary[] = Array.from({ length: 12 }, (_, i) => ({
-  id: `id-${i}`,
-  title: `대화 ${i}`,
-  cwd: i < 2 ? '/work/Shared' : '/work/Main',
-  updatedAt: 1700000000000,
-  archived: i === 1,
-}));
+// 입력 순서와 프로젝트명, 활동 시각이 다른 테스트 대화 생성
+function chat(name: string, cwd: string, time: number, archived = false): SessionSummary {
+  return { id: 'id-' + name, title: '대화-' + name, cwd, updatedAt: 1700000000000 + time * 60000, archived };
+}
+
+const sessions = [
+  chat('old', '/z/App2', 1),
+  chat('saved', '/a/App10', 9, true),
+  chat('loose', '', 10),
+  chat('other', '/a/App10', 8),
+  chat('prior', '/z/App2', 2, true),
+  chat('new', '/z/App2', 5),
+  chat('recent', '/z/App2', 7, true),
+];
 
 // 선택 화면에서 연속 키 입력 재현
 function press(picker: Picker, ...keys: string[]) {
@@ -24,30 +32,111 @@ function press(picker: Picker, ...keys: string[]) {
   return result;
 }
 
-test('requires deliberate selection, supports multiple rows and page navigation', () => {
+// 선택 순서와 무관하게 검토 대상 전체 확인
+function expectSelection(picker: Picker, ...names: string[]) {
+  const ids = press(picker, 'enter');
+  assert.deepEqual(ids?.slice().sort(), names.length ? names.map(name => 'id-' + name).sort() : undefined);
+}
+
+test('tabs isolate rows, sort projects naturally, then show the newest chats first', () => {
   const picker = new Picker(sessions);
-  assert.equal(press(picker, 'return'), undefined);
-  press(picker, 'up', 'space', 'pagedown', 'space', 'end', 'down', 'space');
-  const screen = picker.lines(80, 10);
-  assert.ok(screen.length <= 10);
-  assert.match(screen.join('\n'), /> \[x\].*대화 11/);
-  assert.deepEqual(press(picker, 'return'), ['id-0', 'id-6', 'id-11']);
+  expectSelection(picker);
+  const active = picker.lines(100, 25).join('\n');
+  assert.match(active, /App2.*대화-new.*대화-old.*App10.*대화-other.*대화-loose/s);
+  assert.doesNotMatch(active, /대화-(saved|prior|recent)|id-|\/z\/|\/a\//);
+  press(picker, 'right');
+  const archived = picker.lines(100, 25).join('\n');
+  assert.match(archived, /App2.*대화-recent.*대화-prior.*App10.*대화-saved/s);
+  assert.doesNotMatch(archived, /대화-(new|old|other|loose)/);
+  press(picker, 'left', 'space', 'down', 'down', 'space');
+  expectSelection(picker, 'new', 'other');
 });
 
-test('A selects and deselects all, including archived sessions', () => {
-  const picker = new Picker(sessions);
-  assert.match(picker.lines(80, 10).join('\n'), /\[보관\] 대화 1/);
-  assert.equal(press(picker, 'a', 'a', 'enter'), undefined);
-  assert.deepEqual(press(picker, 'a', 'enter'), sessions.map(s => s.id));
+test('identically named directories stay in distinct project groups', () => {
+  const picker = new Picker([
+    chat('start', '/dev/Shared', 3),
+    chat('middle', '/work/Shared', 2),
+    chat('last', '/dev/Shared', 1),
+  ]);
+  const text = picker.lines(100, 20).join('\n');
+  assert.equal(text.match(/Shared/g)?.length, 2);
+  assert.match(text, /대화-start.*대화-last/s);
+  assert.match(text, /대화-middle/);
+  assert.doesNotMatch(text, /대화-start.*대화-middle.*대화-last/s);
 });
 
-test('all applies to the full list and individual rows can be unchecked', () => {
+test('each tab keeps its own cursor and selections across switches', () => {
   const picker = new Picker(sessions);
-  press(picker, 'a', 'down', 'space');
-  const screen = picker.lines(100, 18).join('\n');
-  assert.match(screen, /선택 11개.*전체 12개/);
-  assert.doesNotMatch(screen, /검색|id-1|\/work\//);
-  assert.deepEqual(press(picker, 'return'), sessions.filter(s => s.id !== 'id-1').map(s => s.id));
+  press(picker, 'down', 'space', 'right', 'end', 'space');
+  expectSelection(picker, 'old', 'saved');
+  press(picker, 'left', 'space');
+  expectSelection(picker, 'saved');
+  press(picker, 'right', 'space');
+  expectSelection(picker);
+});
+
+test('A toggles only the current tab and preserves individual picks in the other tab', () => {
+  const picker = new Picker(sessions);
+  press(picker, 'a');
+  expectSelection(picker, 'new', 'old', 'other', 'loose');
+  press(picker, 'down', 'space', 'right', 'a');
+  expectSelection(picker, 'new', 'other', 'loose', 'saved', 'prior', 'recent');
+  press(picker, 'a');
+  expectSelection(picker, 'new', 'other', 'loose');
+  press(picker, 'left', 'a', 'a');
+  expectSelection(picker);
+});
+
+test('an archive-only inventory opens in the archive and the empty tab cannot alter picks', () => {
+  const picker = new Picker(sessions.filter(s => s.archived));
+  assert.match(picker.lines(80, 16).join('\n'), /대화-recent/);
+  press(picker, 'space', 'left', 'a', 'space', 'down');
+  assert.doesNotMatch(picker.lines(80, 16).join('\n'), /대화-/);
+  expectSelection(picker, 'recent');
+});
+
+test('project counts, tab counts and selection labels are readable with and without color', () => {
+  const picker = new Picker(sessions);
+  press(picker, 'space', 'right', 'a', 'left');
+  const plain = picker.lines(80, 24);
+  assert.match(plain.join('\n'), /\[일반 대화 4\].*보관함 3/);
+  assert.match(plain.join('\n'), /App2 +2개 +1개 선택/);
+  assert.match(plain.join('\n'), /4개 선택.*일반 1 \/ 보관함 3/);
+  assert.match(plain.join('\n'), /프로젝트 없음/);
+  assert.deepEqual(picker.lines(80, 24, true).map(line => stripVTControlCharacters(line)), plain);
+});
+
+test('scrolling and resizing retain a project heading and keep the cursor on the intended chat', () => {
+  const items = Array.from({ length: 20 }, (_, i) => chat(String(i), '/dev/One', i));
+  const picker = new Picker(items);
+  press(picker, 'end', 'space');
+  for (const [width, height] of [[80, 24], [38, 10], [68, 12], [80, 24]]) {
+    const screen = picker.lines(width, height);
+    assert.ok(screen.length <= height);
+    assert.match(screen.join('\n'), /One +20개 +1개 선택/);
+    assert.ok(screen.some(line => line.startsWith('>') && line.includes('대화-0')));
+  }
+  expectSelection(picker, '0');
+});
+
+test('paging through many projects keeps the current conversation visible and selectable', () => {
+  const items = Array.from({ length: 30 }, (_, i) => chat('item' + i, '/dev/Project' + i, i));
+  const picker = new Picker(items);
+  press(picker, 'up', 'space', 'pagedown', 'space');
+  const page = press(picker, 'return');
+  assert.equal(page?.length, 2);
+  const second = page?.find(id => id !== 'id-item0');
+  assert.ok(second);
+  const lines = picker.lines(80, 10);
+  assert.ok(lines.length <= 10);
+  assert.ok(lines.some(line => line.includes(second.replace('id-', '대화-'))));
+  press(picker, 'pageup', 'space');
+  expectSelection(picker, second.slice(3));
+  press(picker, 'end', 'down', 'space');
+  expectSelection(picker, second.slice(3), 'item29');
+  assert.match(picker.lines(80, 10).join('\n'), /대화-item29/);
+  press(picker, 'a');
+  expectSelection(picker, ...items.map(item => item.id.slice(3)));
 });
 
 test('cancel never returns selected IDs', () => {
@@ -63,7 +152,12 @@ test('removes terminal controls, line breaks and bidi overrides from labels', ()
   const picker = new Picker([{ ...sessions[0], title: unsafe, id: unsafe, cwd: unsafe }]);
   for (const line of picker.lines(88, 12)) assert.doesNotMatch(line, /[\p{Cc}\p{Cf}]/u);
   const long = new Picker([{ ...sessions[0], title: '한'.repeat(100) }]);
-  assert.match(long.lines(25, 10)[1], /^> \[ \] 한{8}…$/);
+  assert.match(long.lines(25, 12).join('\n'), /한+…/);
+  for (const [width, height] of [[1, 1], [8, 3], [25, 10]]) {
+    const lines = long.lines(width, height);
+    assert.ok(lines.length <= height);
+    for (const line of lines) assert.ok(Array.from(line).length <= width);
+  }
 });
 
 test('empty lists cancel, and piped input cannot drive selection', async () => {
@@ -71,24 +165,23 @@ test('empty lists cancel, and piped input cannot drive selection', async () => {
   if (!process.stdin.isTTY || !process.stdout.isTTY) await assert.rejects(pick(sessions), /터미널/);
 });
 
-test('localizes individual and all selection without extra modes', () => {
+test('all supported locales expose tab switching, selection and review shortcuts', () => {
   const cases = [
-    ['ko', '보관', '선택', '전체 선택', '취소'],
-    ['en', 'Archived', 'Select', 'Select all', 'Cancel'],
-    ['ja', 'アーカイブ', '選択', '全選択', '中止'],
-    ['zh', '已归档', '选择', '全选', '取消'],
-    ['zh-Hant', '已封存', '選取', '全選', '取消'],
+    ['ko', /보관/, /선택/],
+    ['en', /Archive/i, /Select/i],
+    ['ja', /アーカイブ/, /選択/],
+    ['zh', /归档/, /选/],
+    ['zh-Hant', /封存|歸檔/, /選/],
   ] as const;
   try {
-    for (const [locale, archived, select, all, cancel] of cases) {
+    for (const [locale, archive, select] of cases) {
       setLanguage(locale);
       const picker = new Picker(sessions);
-      const full = picker.lines(80, 10).join('\n');
-      assert.ok(full.includes('[' + archived + '] 대화 1'));
-      assert.ok(full.includes('Space ' + select));
-      assert.ok(full.includes('A ' + all));
-      assert.ok(picker.lines(40, 10).at(-1)?.endsWith('Q ' + cancel));
-      assert.deepEqual(press(picker, 'space', 'return'), ['id-0']);
+      const full = picker.lines(110, 24).join('\n');
+      assert.match(full, archive);
+      assert.match(full, select);
+      for (const key of ['←', '→', 'Space', 'Enter', 'A', 'Q']) assert.ok(full.includes(key), locale + ' ' + key);
+      assert.deepEqual(press(picker, 'space', 'return'), ['id-new']);
     }
   } finally {
     setLanguage('ko');

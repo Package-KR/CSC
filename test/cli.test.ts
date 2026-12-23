@@ -96,7 +96,7 @@ function fixture(t: TestContext, withInternal = false) {
 
 test('deletion defaults to Trash and requires a distinct confirmation for permanent deletion', async () => {
   // 주어진 입력으로만 삭제 방식과 최종 확인 진행
-  async function answer(...entries: string[]) {
+  async function answer(...entries: (string | null)[]) {
     const result = await chooseDeletion(3, async () => {
       assert.ok(entries.length);
       return entries.shift()!;
@@ -107,6 +107,10 @@ test('deletion defaults to Trash and requires a distinct confirmation for perman
   assert.equal(await answer('', 'y'), 'trash');
   assert.equal(await answer('1', 'yes'), 'trash');
   assert.equal(await answer('2', 'DELETE'), 'permanent');
+  assert.equal(await answer(null), 'back');
+  assert.equal(await answer('2', null, null), 'back');
+  assert.equal(await answer('1', null, '2', 'DELETE'), 'permanent');
+  assert.equal(await answer('2', null, '1', 'y'), 'trash');
   for (const input of [
     ['', ''], ['1', 'n'], ['1', 'DELETE'], ['2', ''], ['2', 'y'], ['2', 'delete'], ['2', ' DELETE '], ['q'], ['3'],
   ]) {
@@ -167,6 +171,12 @@ test('non-interactive calls cannot silently confirm deletion', t => {
     const result = run(...args);
     assert.notEqual(result.status, 0, args.join(' '));
   }
+});
+
+test('explicit all reviews both lists in distinct sections before asking for confirmation', t => {
+  const result = fixture(t)('--all', '--lang', 'ko');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /일반 대화 1개[\s\S]*새 대화[\s\S]*보관함 1개[\s\S]*보관 대화/);
 });
 
 test('language overrides translate help, previews and errors without altering titles or UUIDs', t => {

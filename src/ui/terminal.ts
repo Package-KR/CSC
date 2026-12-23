@@ -1,10 +1,12 @@
 import { stripVTControlCharacters } from 'node:util';
-import { basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
 import { cliText } from '../i18n/cli.ts';
 import { language } from '../i18n/locale.ts';
+import { pickerText } from '../i18n/picker.ts';
+import { projectTabs } from './projects.ts';
 
+import type { Key } from 'node:readline';
 import type { CleanupPlan, DeletionMode } from '../sessions/cleanup.ts';
 import type { SessionSummary } from '../sessions/inventory.ts';
 
@@ -19,7 +21,7 @@ export function terminalText(value: string): string {
 export function showSessions(sessions: readonly SessionSummary[]) {
   const t = cliText();
   const format = new Intl.DateTimeFormat(language(), { year: 'numeric', month: '2-digit', day: '2-digit' });
-  for (const s of sessions) {
+  for (const s of projectTabs(sessions).flat().flatMap(project => project.sessions)) {
     const date = new Date(s.updatedAt);
     const day = s.updatedAt && Number.isFinite(date.getTime()) ? format.format(date) : t.noDate;
     console.log(s.id, day, s.archived ? t.archived : t.active, terminalText(s.title).slice(0, 90) || t.untitled);
@@ -29,32 +31,60 @@ export function showSessions(sessions: readonly SessionSummary[]) {
 
 // 삭제 방식 선택과 방식별 최종 확인
 export async function chooseDeletion(
-  count: number, ask: (message: string) => Promise<string>,
-): Promise<DeletionMode | undefined> {
+  count: number, ask: (message: string) => Promise<string | null>,
+): Promise<DeletionMode | 'back' | undefined> {
   const t = cliText();
-  const choice = (await ask(t.chooseMode + ' [1] › ')).trim();
-  if (choice === '2') {
-    const answer = await ask(t.confirmPermanent(count) + ' › ');
-    return answer === 'DELETE' ? 'permanent' : undefined;
+  for (;;) {
+    const input = await ask(t.chooseMode + ' [1] › ');
+    if (input === null) return 'back';
+    const choice = input.trim();
+    if (choice && choice !== '1' && choice !== '2') return;
+    const permanent = choice === '2';
+    const answer = await ask(permanent ? t.confirmPermanent(count) + ' › ' : t.confirm(count) + ' [y/N] ');
+    if (answer === null) continue;
+    if (permanent) return answer === 'DELETE' ? 'permanent' : undefined;
+    return /^(y|yes)$/i.test(answer.trim()) ? 'trash' : undefined;
   }
-  if (choice && choice !== '1') return;
-  const answer = await ask(t.confirm(count) + ' [y/N] ');
-  return /^(y|yes)$/i.test(answer.trim()) ? 'trash' : undefined;
 }
 
 // 관련 앱 종료 확인과 사용자 동의 요청
-export async function confirm(count: number, running: () => boolean): Promise<DeletionMode | undefined> {
+export async function confirm(count: number, running: () => boolean, interactive: boolean) {
   const t = cliText();
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(t.noTty);
   if (process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID) throw new Error(t.insideCodex);
-  const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  prompt.on('SIGINT', () => prompt.close());
+  const prompt = createInterface({ input: process.stdin, output: process.stdout, escapeCodeTimeout: 80 });
+
+  // Esc는 이전 화면으로 복귀하고 Q와 Ctrl+C는 정리 취소
+  async function ask(message: string) {
+    const controller = new AbortController();
+    // 정리 취소 시 입력 중인 답변 폐기
+    const cancel = () => controller.abort('cancel');
+    // 방향키와 단독 Esc 입력 구분
+    const onKey = (_: string, key: Key) => {
+      if (key.name === 'escape') controller.abort('back');
+      if (key.name === 'q' && !key.ctrl && !key.meta) cancel();
+    };
+    process.stdin.on('keypress', onKey);
+    prompt.once('SIGINT', cancel);
+    try {
+      return await prompt.question(message, { signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) return controller.signal.reason === 'back' ? null : 'q';
+      throw error;
+    } finally {
+      process.stdin.off('keypress', onKey);
+      prompt.off('SIGINT', cancel);
+    }
+  }
+
   try {
+    if (interactive) console.log('Esc ' + pickerText().back);
     while (running()) {
-      const input = await prompt.question(t.quit + ' › ');
+      const input = await ask(t.quit + ' › ');
+      if (input === null) return 'back';
       if (input.trim()) return;
     }
-    return await chooseDeletion(count, message => prompt.question(message));
+    return await chooseDeletion(count, ask);
   } finally { prompt.close(); }
 }
 
@@ -66,9 +96,17 @@ export function showPreview(home: string, plan: CleanupPlan, dryRun: boolean) {
     showSessions(plan.selected);
   } else {
     console.log('\n' + t.selected);
-    for (const s of plan.selected) {
-      const project = s.cwd ? ' (' + terminalText(basename(s.cwd)) + ')' : '';
-      console.log('  ' + (s.archived ? t.archived + ' ' : '') + (terminalText(s.title) || t.untitled) + project);
+    const labels = pickerText();
+    for (const [index, projects] of projectTabs(plan.selected).entries()) {
+      if (!projects.length) continue;
+      const count = projects.reduce((sum, project) => sum + project.sessions.length, 0);
+      console.log('  ' + (index ? labels.archived : labels.active) + ' ' + labels.count(count));
+      for (const project of projects) {
+        const name = terminalText(project.name) || labels.missing;
+        for (const s of project.sessions) {
+          console.log('    ' + (terminalText(s.title) || t.untitled) + '  (' + name + ')');
+        }
+      }
     }
   }
   const size = (plan.files.reduce((n, file) => n + file.size, 0) / 1024 ** 2).toFixed(2);

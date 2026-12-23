@@ -1,115 +1,106 @@
-import { basename } from 'node:path';
 import { emitKeypressEvents } from 'node:readline';
 
-import { terminalText } from './terminal.ts';
-import { cliText } from '../i18n/cli.ts';
 import { pickerText } from '../i18n/picker.ts';
+import { projectTabs } from './projects.ts';
+import { pickerLines, rowBudget } from './picker-view.ts';
 
 import type { Key } from 'node:readline';
 import type { SessionSummary } from '../sessions/inventory.ts';
+import type { Project } from './projects.ts';
 
-const glyphs = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+export class PickerTab {
+  readonly rows: { project: Project; session: SessionSummary }[];
+  readonly selected = new Set<string>();
+  cursor = 0;
+  private first = 0;
 
-// 한글과 이모지 너비를 고려한 열 맞춤
-function fit(text: string, width: number): string {
-  let result = '';
-  let left = width;
-  for (const { segment, index } of glyphs.segment(text)) {
-    const cells = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Emoji_Presentation}\u3000-\u303f\uff01-\uff60\ufe0f]/u.test(segment) ? 2 : 1;
-    if (left < cells || (left === cells && index + segment.length < text.length)) {
-      return result + '…' + ' '.repeat(left - 1);
-    }
-    result += segment;
-    left -= cells;
-  }
-  return result + ' '.repeat(left);
-}
-
-// 세션 수정 시각 표시
-function stamp(ms: number): string {
-  const d = new Date(ms);
-  if (!ms || !Number.isFinite(d.getTime())) return '---- -- -- --:--';
-
-  // 날짜와 시간의 자릿수 맞춤
-  const two = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
-
-// 안내 영역을 제외한 표시 행 수 계산
-const pageRows = (height: number) => Math.max(1, height - 4);
-
-export class Picker {
-  private readonly sessions: SessionSummary[];
-  private readonly selected = new Set<string>();
-  private cursor = 0;
-
-  // 선택 화면의 초기 목록 준비
-  constructor(sessions: readonly SessionSummary[]) {
-    this.sessions = sessions.map(s => ({
-      ...s, title: terminalText(s.title), cwd: terminalText(s.cwd),
-    }));
+  // 제목 행을 제외한 대화에만 커서 인덱스 배정
+  constructor(projects: Project[]) {
+    this.rows = projects.flatMap(project => project.sessions.map(session => ({ project, session })));
   }
 
-  // 현재 대화 선택과 전체 선택 전환
-  press({ name, ctrl, meta }: Key, height: number): string[] | undefined {
-    if (ctrl && name === 'c') return [];
-    if (ctrl || meta) return;
-    if (name === 'escape' || name === 'q') return [];
-    if (name === 'return' || name === 'enter') {
-      return this.selected.size ? [...this.selected] : undefined;
+  // 프로젝트 제목을 포함한 한 화면의 양방향 경계 계산
+  private boundary(start: number, direction: 1 | -1, budget: number) {
+    let i = start;
+    while (this.rows[i]) {
+      const header = i === start || this.rows[i].project !== this.rows[i - direction].project;
+      const cost = header ? 2 : 1;
+      if (budget < cost && i !== start) break;
+      budget -= cost;
+      i += direction;
     }
-    const current = this.sessions[this.cursor];
-    if (name === 'space' && current) {
-      if (!this.selected.delete(current.id)) this.selected.add(current.id);
+    return i;
+  }
+
+  // 화면을 벗어난 커서에 맞춰 목록의 시작 위치 조정
+  visible(budget: number) {
+    this.first = Math.min(this.first, this.cursor);
+    let end = this.boundary(this.first, 1, budget);
+    if (this.cursor >= end || end === this.rows.length) {
+      const last = end === this.rows.length ? end - 1 : this.cursor;
+      this.first = this.boundary(last, -1, budget) + 1;
+      end = this.boundary(this.first, 1, budget);
+    }
+    return this.rows.slice(this.first, end);
+  }
+
+  // 현재 탭의 대화만 이동하거나 선택
+  press(name: string, budget: number) {
+    const row = this.rows[this.cursor];
+    if (!row) return;
+    if (name === 'space') {
+      if (!this.selected.delete(row.session.id)) this.selected.add(row.session.id);
     }
     if (name === 'a') {
-      if (this.selected.size === this.sessions.length) {
-        this.selected.clear();
-      } else {
-        for (const { id } of this.sessions) this.selected.add(id);
-      }
+      if (this.selected.size === this.rows.length) this.selected.clear();
+      else for (const { session } of this.rows) this.selected.add(session.id);
     }
     if (name === 'down' || name === 'j') this.cursor++;
     if (name === 'up' || name === 'k') this.cursor--;
-    if (name === 'pagedown') this.cursor += pageRows(height);
-    if (name === 'pageup') this.cursor -= pageRows(height);
+    if (name === 'pagedown') this.cursor = this.boundary(this.cursor, 1, budget);
+    if (name === 'pageup') this.cursor = this.boundary(this.cursor, -1, budget);
     if (name === 'home') this.cursor = 0;
-    if (name === 'end') this.cursor = this.sessions.length - 1;
-    this.cursor = Math.max(0, Math.min(this.cursor, this.sessions.length - 1));
+    if (name === 'end') this.cursor = this.rows.length - 1;
+    this.cursor = Math.max(0, Math.min(this.cursor, this.rows.length - 1));
+  }
+}
+
+export class Picker {
+  private readonly tabs: PickerTab[];
+  private active: number;
+
+  // 일반 대화가 없으면 보관함에서 시작
+  constructor(sessions: readonly SessionSummary[]) {
+    this.tabs = projectTabs(sessions).map(projects => new PickerTab(projects));
+    this.active = this.tabs[0].rows.length ? 0 : 1;
   }
 
-  // 터미널 크기에 맞는 화면 구성
-  lines(columns: number, height: number): string[] {
-    const t = pickerText();
-    const width = Math.max(1, columns - 1);
-    const count = pageRows(height);
-    const first = Math.max(0, Math.min(this.cursor - Math.floor(count / 2), this.sessions.length - count));
-    const current = this.sessions[this.cursor];
-    const projectWidth = Math.min(24, Math.floor(width / 4));
-    const counts = `${t.selected(this.selected.size)}  /  ${t.total(this.sessions.length)}`;
-    const lines = [width >= 56 ? `  Codex Session Cleanup  |  ${counts}` : `  ${counts}`];
-    for (const s of this.sessions.slice(first, first + count)) {
-      const check = this.selected.has(s.id) ? '[x]' : '[ ]';
-      const date = width >= 72 ? stamp(s.updatedAt) + '  ' : '';
-      const project = width >= 48 ? fit(basename(s.cwd) || '-', projectWidth) + '  ' : '';
-      lines.push(`${s === current ? '>' : ' '} ${check} ${date}${project}${s.archived ? '[' + t.archived + '] ' : ''}${s.title || cliText().untitled}`);
+  // 탭별 위치와 선택을 보존하고 검토 시 양쪽 대화 ID 반환
+  press({ name, ctrl, meta }: Key, height: number, columns = 80): string[] | undefined {
+    if (ctrl && name === 'c') return [];
+    if (ctrl || meta || !name) return;
+    if (name === 'escape' || name === 'q') return [];
+    if (name === 'return' || name === 'enter') {
+      const ids = this.tabs.flatMap(tab => [...tab.selected]);
+      return ids.length ? ids : undefined;
     }
-    lines.push(
-      `  ↑↓ ${t.move}   Space ${t.toggle}   A ${t.all}`,
-      `  Enter ${t.review}   Q ${t.cancel}`,
-    );
-    return lines.map(line => fit(line, width).trimEnd());
+    if (name === 'left' || name === 'right') this.active = 1 - this.active;
+    else this.tabs[this.active].press(name, rowBudget(columns, height));
+  }
+
+  // 터미널 크기와 색상 설정에 맞춘 선택 화면
+  lines(columns: number, height: number, color = false): string[] {
+    return pickerLines(this.tabs, this.active, columns, height, color);
   }
 }
 
 // 대화형 세션 선택과 터미널 복원
-export async function pick(sessions: readonly SessionSummary[]): Promise<string[]> {
+export async function pick(sessions: readonly SessionSummary[], picker = new Picker(sessions)): Promise<string[]> {
   if (!sessions.length) return [];
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) {
     throw new Error(pickerText().tty);
   }
-  const picker = new Picker(sessions);
   const wasRaw = stdin.isRaw;
   const wasFlowing = stdin.readableFlowing;
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
@@ -126,12 +117,7 @@ export async function pick(sessions: readonly SessionSummary[]): Promise<string[
 
   // 목록과 단축키 다시 그리기
   const draw = () => {
-    const lines = picker.lines(stdout.columns || 80, stdout.rows || 24);
-    if (process.env.NO_COLOR === undefined) {
-      for (const [i, line] of lines.entries()) {
-        if (i === 0 || line.startsWith('>')) lines[i] = `\x1b[1;36m${line}\x1b[0m`;
-      }
-    }
+    const lines = picker.lines(stdout.columns || 80, stdout.rows || 24, process.env.NO_COLOR === undefined);
     stdout.write('\x1b[H' + lines.join('\x1b[K\r\n') + '\x1b[J');
   };
 
@@ -146,7 +132,7 @@ export async function pick(sessions: readonly SessionSummary[]): Promise<string[
     return await new Promise<string[]>((resolve, reject) => {
       // 선택 결과 반환 또는 화면 갱신
       const onKey = (_: string, key: Key) => {
-        const result = picker.press(key, stdout.rows || 24);
+        const result = picker.press(key, stdout.rows || 24, stdout.columns || 80);
         if (result) resolve(result);
         else draw();
       };
